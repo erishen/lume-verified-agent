@@ -63,6 +63,27 @@ signed_payload_sha}`), which `verify-chain` recomputes. Without a key there is
 no signature — the chain stays **tamper-evident** (sha256 recompute), not
 tamper-proof; the key turns a "detect drift" chain into a "verify origin" record.
 
+## Event-level evidence
+
+The single task-level audit record is decomposed into an independent **event
+sequence** (`evidence.events[]`), each event owning:
+
+```
+event_id (unique) · parent_event_id (DAG link, null for the root)
+sequence (monotonic) · type (planning | tool_call | codegen | verify |
+build | execute | result) · input_hash · output_hash · timestamp · signature
+```
+
+- `planning` (root) → `tool_call` ×N → `codegen` → `verify` → `build` →
+  `execute` → `result`; each `parent_event_id` points to the previous event.
+- `verify-chain` recomputes each event's `input_hash`/`output_hash` — altering
+  any event's data or output breaks `evt.in[...]` / `evt.out[...]` (and with a
+  key, that event's `signature`).
+- This supports **long-running tasks** (append events), **multi-agent
+  collaboration** (a `parent_event_id` DAG), **failure recovery** (the sequence
+  advances to the failure point, so a retry resumes from the last good event),
+  and **manual approval** (insert an approval event in the DAG).
+
 > **Reference implementation / demo, not production.** It is not a proof of
 > business correctness and it is not formal verification — what it expresses is
 > **how to build a trustworthy execution-and-delivery system for AI-Agent-generated

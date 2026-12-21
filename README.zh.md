@@ -55,6 +55,23 @@ agent.chain =
 无 key 则无签名——链条仍是 **tamper-evident**（sha256 重算，非 tamper-proof）；
 有 key 则从「检测漂移」升级为「校验来源」。
 
+## 事件级 Evidence
+
+把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
+
+```
+event_id（唯一）· parent_event_id（DAG 链接，根为 null）
+sequence（单调递增）· type（planning | tool_call | codegen | verify |
+build | execute | result）· input_hash · output_hash · timestamp · signature
+```
+
+- `planning`（根）→ `tool_call` ×N → `codegen` → `verify` → `build` → `execute` → `result`，
+  每个 `parent_event_id` 指向前一事件。
+- `verify-chain` 重算每个事件的 `input_hash`/`output_hash`——改任一事件的数据或输出，
+  断 `evt.in[...]` / `evt.out[...]`（有 key 时还断该事件 `signature`）。
+- 由此支持：**长时运行**（追加事件）、**多 Agent 协作**（parent_event_id DAG）、
+  **失败恢复**（事件推进到失败点，重试从最后好事件续）、**人工审批**（在 DAG 中插入审批事件）。
+
 > **参考实现 / demo，非生产。** 不是业务正确性证明，也不是形式化验证——它表达的是
 > **在 AI Agent 生成代码之后，如何建立可信的执行与交付体系**（文章第四阶段「Verified Agent」）。
 

@@ -26,6 +26,9 @@ agent.chain =
 && evidence.tool_calls[].input_sha256  == recompute(input)  // 调用前摘要
 && evidence.tool_calls[].output_sha256 == recompute(output) // 调用后摘要
 && evidence.data_source.sha256 == sha256(data source)       // 数据源版本指纹
+&& evidence.events[i].input_hash  == recompute(data)        // 事件级：输入摘要
+&& evidence.events[i].output_hash == recompute(output)      // 事件级：输出摘要
+&& events[i].event_id unique && sequence monotonic && parent links
 && (evidence.signature == null || verify(evidence.signature)) // 可选签名
 ```
 
@@ -53,6 +56,31 @@ HMAC-SHA256 over its canonical payload (`signature: {algo, key_id, value,
 signed_payload_sha}`), which `verify-chain` recomputes. Without a key there is
 no signature — the chain stays **tamper-evident** (sha256 recompute), not
 tamper-proof; the key turns a "detect drift" chain into a "verify origin" record.
+
+## Event-level evidence
+
+The single task-level audit record is decomposed into an independent **event
+sequence** (`evidence.events[]`), each event owning:
+
+```
+event_id (unique) · parent_event_id (DAG link, null for the root)
+sequence (monotonic) · type (planning | tool_call | codegen | verify |
+build | execute | result) · input_hash · output_hash · timestamp · signature
+```
+
+- `planning` (root) → `tool_call` ×N → `codegen` → `verify` → `build` →
+  `execute` → `result`; each `parent_event_id` points to the previous event.
+- `input_hash`/`output_hash` are recomputed by `verify-chain` — altering any
+  event's data or output breaks `evt.in[...]` / `evt.out[...]`, and (with a key)
+  the per-event `signature`.
+- This supports **long-running tasks** (append events), **multi-agent
+  collaboration** (a `parent_event_id` DAG), **failure recovery** (the event
+  sequence advances to the failure point, so a retry resumes from the last
+  good event), and **manual approval** (an approval event can be inserted in
+  the DAG).
+
+The whole-evidence `signature` (point 1) and each event's `signature`
+(point 2) are both verified when `LUME_EVIDENCE_KEY` is set.
 
 ## Honest scope
 

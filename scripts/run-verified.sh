@@ -67,6 +67,55 @@ for tc in tool_calls:
         tc["output"] = {"stdout_sha256": out_sha, "exit": int(rc)}
         tc["status"] = "ok" if rc == 0 else "failed"
 
+# 演进点②：程序级 Evidence → 事件级 Evidence。
+# 每条记录从「单条任务审计」升级为独立事件序列，各自拥有
+# event_id / parent_event_id / sequence / input_hash / output_hash /
+# timestamp / signature —— 支持长时运行、多 Agent 协作（parent DAG）、
+# 失败恢复（事件推进到失败点）、人工审批。
+key0 = os.environ.get("LUME_EVIDENCE_KEY")
+def ev_hash(o):
+    return hashlib.sha256(json.dumps(o, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+events = []
+_parent = None
+_seq = 0
+def add_event(etype, data, out):
+    global _parent, _seq
+    _seq += 1
+    evid = "evt-%s-%02d" % (run_id.rsplit("-", 1)[-1][:8], _seq)
+    ev = {
+        "event_id": evid,
+        "parent_event_id": _parent,
+        "sequence": _seq,
+        "type": etype,
+        "input_hash": ev_hash(data),
+        "output_hash": ev_hash(out),
+        "timestamp": int(ts),
+        "data": data,
+        "output": out,
+    }
+    if key0:  # 事件级签名：对事件原文 HMAC-SHA256
+        canonical = json.dumps(ev, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        ev["signature"] = hmac.new(key0.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+    events.append(ev)
+    _parent = evid
+    return ev
+
+add_event("planning", {"task": (plan or {}).get("task")},
+          {"steps": len((plan or {}).get("planning", []))})
+for tc in tool_calls:
+    add_event("tool_call", {"name": tc.get("name"), "provider": tc.get("provider"),
+                            "permission": tc.get("permission"), "authorized": tc.get("authorized"),
+                            "scope": tc.get("scope"), "input": tc.get("input")},
+              {"output_sha256": tc.get("output_sha256")})
+add_event("codegen", {"program": rel}, {"program_sha256": prog_sha})
+add_event("verify", {"program": rel, "gate": "verify-ai-lume.sh"},
+          {"verdict": m["gate"]["verdict"], "legs": m["gate"].get("legs", [])})
+add_event("build", {"program": rel}, {"manifest_sha256": manifest_sha})
+add_event("execute", {"program": rel, "args": args},
+          {"stdout_sha256": out_sha, "exit": int(rc)})
+add_event("result", {"output_sha256": out_sha},
+          {"chain": "intact", "report_lines": len(open(norm_f).read().splitlines())})
+
 # 链条不变量（程序级 + Agent 级）
 chain = {
     "source_sha256": m["program"]["sha256"],
@@ -75,7 +124,7 @@ chain = {
     "execution_run_id": run_id,
 }
 evidence = {
-    "schema": "lume-agent-evidence/2",
+    "schema": "lume-agent-evidence/3",
     "run_id": run_id,
     "execution_version": "v1",
     "program": {"path": rel, "sha256": prog_sha},
@@ -89,6 +138,7 @@ evidence = {
         "tool_calls": tool_calls,                     # 来源认证 + 前后摘要
     },
     "data_source": (plan or {}).get("data_source", {}),  # 外部数据源版本指纹
+    "events": events,                                 # 事件级 Evidence（演进点②）
     "input": {"args": args},
     "output": {"stdout_sha256": out_sha, "exit": int(rc), "stdout": open(norm_f).read().splitlines()[:20]},
     "build": {"manifest_sha256": manifest_sha, "program_sha256": m["program"]["sha256"], "gate_verdict": m["gate"]["verdict"]},
@@ -113,7 +163,7 @@ print("evidence written:", ev)
 print("  run_id   :", run_id)
 print("  exit     :", rc)
 print("  task     :", evidence["agent"]["task"], " model:", evidence["agent"]["model"])
-print("  agent_id :", evidence["agent"]["agent_id"], " tool_calls:", len(tool_calls))
+print("  agent_id :", evidence["agent"]["agent_id"], " tool_calls:", len(tool_calls), " events:", len(events))
 print("  signed   :", bool(key), " data_source:", (plan or {}).get("data_source", {}).get("path"))
 print("  chain    :", "source(%s) -> build(%s) -> gate(%s) -> run(%s)" % (
     chain["source_sha256"][:12], chain["build_manifest_sha256"][:12],

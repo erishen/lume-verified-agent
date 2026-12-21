@@ -60,7 +60,15 @@ jobs:
           assert all(tc["authorized"] is True for tc in e["agent"]["tool_calls"]), "unauthorized tool call"
           assert all(tc.get("input_sha256") and tc.get("output_sha256") for tc in e["agent"]["tool_calls"]), "missing tool digest"
           assert e.get("signature", {}).get("algo") == "hmac-sha256", "missing signature"
-          print("OK: agent identity + signed evidence verified")
+          evs = e.get("events", [])
+          assert len(evs) >= 7, "missing event sequence"
+          ids = [ev["event_id"] for ev in evs]
+          assert len(set(ids)) == len(ids), "event_id not unique"
+          assert [ev["sequence"] for ev in evs] == list(range(1, len(evs) + 1)), "sequence not monotonic"
+          assert evs[0]["parent_event_id"] is None, "root event must have null parent"
+          assert all(evs[i]["parent_event_id"] == evs[i - 1]["event_id"] for i in range(1, len(evs))), "parent link broken"
+          assert all(ev.get("signature") for ev in evs), "missing per-event signature"
+          print("OK: agent identity + signed evidence + event sequence verified")
           PY
 
       - name: must-reject (the gate must exit 1)

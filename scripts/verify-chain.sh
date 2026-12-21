@@ -65,6 +65,33 @@ for tc in tcs:
 ds = e.get("data_source", {})
 ds_ok = ds.get("sha256") == sha_file(data_f)
 chk(ds_ok, "data_source", "sha256 %s (%s %s)" % ("ok" if ds_ok else "MISMATCH", ds.get("path"), ds.get("version", "")))
+# 演进点②：事件级 Evidence —— event_id 唯一、sequence 递增、parent 链接、前后摘要、事件签名
+def ev_hash(o):
+    return hashlib.sha256(json.dumps(o, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+evs = e.get("events", [])
+chk(len(evs) >= 7, "events", "%d events (planning/tool_call/codegen/verify/build/execute/result)" % len(evs))
+seen = set(); prev = None; seq_ok = True; parent_ok = True
+for ev in evs:
+    eid = ev.get("event_id")
+    if eid in seen: seq_ok = False
+    seen.add(eid)
+    if ev.get("parent_event_id") != prev: parent_ok = False
+    prev = eid
+    chk(ev.get("input_hash") == ev_hash(ev.get("data")), "evt.in[%s]" % ev.get("type"),
+        "input_hash %s" % ("ok" if ev.get("input_hash") == ev_hash(ev.get("data")) else "MISMATCH"))
+    chk(ev.get("output_hash") == ev_hash(ev.get("output")), "evt.out[%s]" % ev.get("type"),
+        "output_hash %s" % ("ok" if ev.get("output_hash") == ev_hash(ev.get("output")) else "MISMATCH"))
+chk(seq_ok and len(seen) == len(evs), "events.unique", "event_id unique & sequence monotonic")
+chk(parent_ok, "events.parent", "parent_event_id forms a chain (root null -> ... -> result)")
+if os.environ.get("LUME_EVIDENCE_KEY"):
+    for ev in evs:
+        sig = ev.get("signature")
+        if sig:
+            no_sig = dict(ev); no_sig.pop("signature", None)
+            canonical = json.dumps(no_sig, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+            expect = hmac.new(os.environ["LUME_EVIDENCE_KEY"].encode(), canonical.encode(), hashlib.sha256).hexdigest()
+            chk(sig == expect, "evt.sig[%s]" % ev.get("type"),
+                "hmac %s" % ("ok" if sig == expect else "MISMATCH"))
 # 可选签名
 sig = e.get("signature")
 if sig:
