@@ -47,3 +47,24 @@ demo uses **parallel arrays** (`string[]` / `float[]` / `int[]`) — the most
 stable three-backend-consistent representation. Reading an external CSV/JSON
 via `read_file` + `json` is an open decision (see `PLAN.md` §8 D) — it needs
 native data builtins or explicit typing to keep three-backend consistency.
+
+## Interactive web demo (end-to-end)
+
+`server/demo_server.py` + `server/index.html` expose the chain interactively:
+
+```
+user task ──POST /api/run──▶ spawn scripts/agent-run.sh (TASK/PROG injected)
+                                │  stdout parsed → phases advance
+                                ▼
+GET /api/run/<id> ──poll──▶ 7-stage progress snapshot {status, phases, log, chain}
+GET /api/evidence/<id> ──▶ evidence JSON (agent dimension: task/model/planning/tool_calls)
+```
+
+- **must-pass** (seed `analyze`): all 7 stages done, `chain=intact`, evidence served.
+- **must-reject** (seed `dangling`): `verify`/`codegen` error, counter-example in the log,
+  no evidence (correctly never reaches build/execute).
+- Progress + evidence persist to `build/progress/` so a page refresh (or server restart)
+  can still resolve a past `run_id`.
+
+The server reuses the same `agent-run.sh` orchestration — the web layer only *observes* and
+*serves*, it does not reimplement the chain. Zero dependencies (Python stdlib + vanilla JS).

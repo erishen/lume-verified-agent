@@ -68,7 +68,30 @@ make demo-reject
 
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm
+
+# 可交互 Web 演示：http://127.0.0.1:8787/
+make web
 ```
+
+## Web 交互演示（端到端）
+
+`make web` 起一个零依赖 Web 服务（Python stdlib），让**用户输入一个数据分析任务**，
+在浏览器里**实时观察 Agent 全链路**推进，最后**查看 Evidence（agent 维度）**：
+
+- **输入**：预置任务下拉 + 自由文本，场景选择（must-pass / must-reject），LLM 开关（可选）。
+- **实时**：7 阶段流水线（planning → tool_calls → codegen → verify → build → execute → evidence）
+  逐个点亮；日志实时滚动；链判定横幅（`CHAIN INTACT` / `CHAIN BROKEN`）。
+- **Evidence**：结束后展示完整证据 JSON（task / model / planning / tool_calls / chain）。
+- **must-reject**：选「验证拒绝」场景，`verify` 标红，日志给出 counter-example（语义悬空诊断）——
+  直观展示「机器拒 + 反例回喂」。
+
+服务端复用 `scripts/agent-run.sh`（`TASK`/`PROG` 注入用户任务与种子程序），进度与证据落盘
+`build/progress/`（页面刷新后仍可查）。文件：`server/demo_server.py`（API：`/api/run`、`/api/run/<id>`、
+`/api/evidence/<id>`、`/api/tasks`）+ `server/index.html`（前端）。
+
+> 说明：默认是**脚本化回放**（canned 决策 + 种子程序，无 LLM）；`make web-llm` / 勾选 LLM 开关
+> 才走真实 LLM 生成（需 `LLM_API_KEY`）。"可复现"限定为链条记录的确定性部分——不覆盖外部数据源、
+> 模型响应、非确定性工具调用的完全重放（见 PLAN.md §8）。
 
 ## `/evidence` 端点（agent 维度）
 
@@ -105,6 +128,9 @@ lume-verified-agent/
 │   ├── run-verified.sh     # ④ 宿主运行 + Agent 级证据
 │   └── verify-chain.sh     # ⑤ 重算哈希验链 / 篡改检测
 ├── docs/ARCHITECTURE.md    # 数据流图 + 链条不变量 + 诚实口径
+├── server/
+│   ├── demo_server.py      # 可交互 Web 后端（/api/run、/api/evidence、/api/tasks）
+│   └── index.html          # 前端：任务输入 + 7 阶段实时流水线 + Evidence 查看
 ├── build/                  # 产物（manifest.json / agent-plan.json / gate.log）
 └── evidence/               # 追加式运行证据（agent 维度）
 ```

@@ -80,7 +80,37 @@ make demo-reject
 
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm
+
+# Interactive web demo: http://127.0.0.1:8787/
+make web
 ```
+
+## Interactive web demo (end-to-end)
+
+`make web` starts a zero-dependency web server (Python stdlib) that lets **a user type a
+data-analysis task**, **watch the Agent's full chain progress in real time**, and finally
+**view the Evidence (agent dimension)**:
+
+- **Input**: preset-task dropdown + free text, scenario select (must-pass / must-reject),
+  optional LLM toggle.
+- **Live**: the 7-stage pipeline (planning → tool_calls → codegen → verify → build → execute →
+  evidence) lights up stage by stage; the log scrolls in real time; a chain banner shows
+  `CHAIN INTACT` / `CHAIN BROKEN`.
+- **Evidence**: the full evidence JSON (task / model / planning / tool_calls / chain) is shown
+  when done.
+- **must-reject**: choose the "verification rejected" scenario — `verify` turns red and the log
+  carries the counter-example (dangling-semantic diagnostic) — a direct look at "machine rejects,
+  counter-example feeds back."
+
+The server reuses `scripts/agent-run.sh` (`TASK`/`PROG` inject the user task and seed program);
+progress and evidence persist to `build/progress/` (survive a page refresh). Files:
+`server/demo_server.py` (API: `/api/run`, `/api/run/<id>`, `/api/evidence/<id>`, `/api/tasks`)
++ `server/index.html` (frontend).
+
+> Note: by default this is **scripted replay** (canned decisions + seed program, no LLM);
+> `make web-llm` / the LLM toggle drives a real LLM (needs `LLM_API_KEY`). "Reproducible" is
+> scoped to the deterministic part the chain records — not a full replay of external data
+> sources, model responses, or non-deterministic tool calls (see `PLAN.md` §8).
 
 ## `/evidence` endpoint (agent dimension)
 
@@ -118,6 +148,9 @@ lume-verified-agent/
 │   ├── run-verified.sh     # ④ host run + Agent-level evidence
 │   └── verify-chain.sh     # ⑤ recompute hashes / tamper detection
 ├── docs/ARCHITECTURE.md    # data-flow diagram + chain invariant + honest scope
+├── server/
+│   ├── demo_server.py      # interactive web backend (/api/run, /api/evidence, /api/tasks)
+│   └── index.html          # frontend: task input + 7-stage live pipeline + evidence viewer
 ├── build/                  # artifacts (manifest.json / agent-plan.json / gate.log)
 └── evidence/               # append-only run evidence (agent dimension)
 ```
