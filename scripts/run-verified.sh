@@ -28,15 +28,45 @@ mkdir -p "$HERE/evidence"
 EV="$HERE/evidence/$RUN_ID.json"
 
 REL="${PROG#"$HERE"/}"
-python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$@" <<'PY'
-import json, sys, os
-manifest_f, prog, rel, manifest_sha, prog_sha, out_sha, rc, ts, run_id, ev, norm_f, plan_f = sys.argv[1:14]
+python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$@" <<'PY'
+import json, sys, os, hashlib, hmac
+manifest_f, prog, rel, manifest_sha, prog_sha, out_sha, rc, ts, run_id, ev, norm_f, plan_f, HERE = sys.argv[1:14]
 args = sys.argv[14:]
 m = json.load(open(manifest_f))
 plan = None
 if plan_f and os.path.exists(plan_f):
     try: plan = json.load(open(plan_f))
     except Exception: plan = None
+
+def sha_file(p):
+    try:
+        with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+    except Exception: return None
+def sha_str(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+# 工具调用前后摘要：input_sha256（plan 已声明）→ output_sha256（执行后实际计算）
+gate_log = os.path.join(HERE, "build", "gate.log")
+data_f = os.path.join(HERE, "data", "sample.lume")
+tool_calls = list((plan or {}).get("tool_calls", []))
+for tc in tool_calls:
+    name = tc.get("name")
+    if name == "read_data":
+        tc["output_sha256"] = sha_file(data_f)
+        tc["output"] = {"source": "data/sample.lume", "sha256": tc["output_sha256"]}
+    elif name == "generate_program":
+        tc["output_sha256"] = prog_sha
+        tc["output"] = {"target": rel, "sha256": prog_sha}
+    elif name == "machine_verify":
+        verdict = m["gate"]["verdict"]
+        tc["output_sha256"] = sha_str(verdict + ":" + str(sha_file(gate_log)))
+        tc["output"] = {"verdict": verdict}
+        tc["status"] = "ok" if verdict == "pass" else "rejected"
+    elif name == "execute":
+        tc["output_sha256"] = out_sha
+        tc["output"] = {"stdout_sha256": out_sha, "exit": int(rc)}
+        tc["status"] = "ok" if rc == 0 else "failed"
+
 # 链条不变量（程序级 + Agent 级）
 chain = {
     "source_sha256": m["program"]["sha256"],
@@ -45,16 +75,20 @@ chain = {
     "execution_run_id": run_id,
 }
 evidence = {
-    "schema": "lume-agent-evidence/1",
+    "schema": "lume-agent-evidence/2",
     "run_id": run_id,
     "execution_version": "v1",
     "program": {"path": rel, "sha256": prog_sha},
     "agent": {
+        "agent_id": (plan or {}).get("agent", {}).get("agent_id", "lume-agent-001"),
+        "agent_version": (plan or {}).get("agent", {}).get("agent_version", "v1"),
+        "identity": (plan or {}).get("agent", {}),   # agent_id/host/runner/policy/authorized_by
         "task": (plan or {}).get("task", "data-analysis"),
         "model": (plan or {}).get("model", "scripted-replay"),
         "planning": (plan or {}).get("planning", []),
-        "tool_calls": (plan or {}).get("tool_calls", []),
+        "tool_calls": tool_calls,                     # 来源认证 + 前后摘要
     },
+    "data_source": (plan or {}).get("data_source", {}),  # 外部数据源版本指纹
     "input": {"args": args},
     "output": {"stdout_sha256": out_sha, "exit": int(rc), "stdout": open(norm_f).read().splitlines()[:20]},
     "build": {"manifest_sha256": manifest_sha, "program_sha256": m["program"]["sha256"], "gate_verdict": m["gate"]["verdict"]},
@@ -62,12 +96,25 @@ evidence = {
     "chain": chain,
     "ran_at": int(ts),
 }
+
+# 可选签名（LUME_EVIDENCE_KEY）：对证据原文做 HMAC-SHA256 → 事件记录可校验来源
+key = os.environ.get("LUME_EVIDENCE_KEY")
+if key:
+    canonical = json.dumps(evidence, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    evidence["signature"] = {
+        "algo": "hmac-sha256",
+        "key_id": "lume-demo-evidence-key",
+        "value": hmac.new(key.encode(), canonical.encode(), hashlib.sha256).hexdigest(),
+        "signed_payload_sha": hashlib.sha256(canonical.encode()).hexdigest(),
+    }
+
 json.dump(evidence, open(ev, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 print("evidence written:", ev)
 print("  run_id   :", run_id)
 print("  exit     :", rc)
 print("  task     :", evidence["agent"]["task"], " model:", evidence["agent"]["model"])
-print("  tool_calls:", len(evidence["agent"]["tool_calls"]))
+print("  agent_id :", evidence["agent"]["agent_id"], " tool_calls:", len(tool_calls))
+print("  signed   :", bool(key), " data_source:", (plan or {}).get("data_source", {}).get("path"))
 print("  chain    :", "source(%s) -> build(%s) -> gate(%s) -> run(%s)" % (
     chain["source_sha256"][:12], chain["build_manifest_sha256"][:12],
     chain["gate_verdict"], chain["execution_run_id"]))

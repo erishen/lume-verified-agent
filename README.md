@@ -28,12 +28,40 @@ agent.chain =
 && evidence.build.manifest_sha256 == sha256(manifest)
 && evidence.execute.output_sha == recompute(execute)
 && evidence.tool_calls[].output_hash == recompute(...)
+&& evidence.agent.agent_id   == recorded identity
+&& evidence.tool_calls[].authorized == true
+&& evidence.tool_calls[].input_sha256  == recompute(input)
+&& evidence.tool_calls[].output_sha256 == recompute(output)
+&& evidence.data_source.sha256 == sha256(data source)
+&& (evidence.signature == null || verify(evidence.signature))
 ```
 
 Alter any link and `verify-chain` recomputes and the chain breaks — every run
-answers: *why this Agent acted, what input and tools it used, whether the code
-it ran was verified, what result it produced, and whether it can be fully
-reproduced and audited.*
+answers: *why this Agent acted, what input and tools it used, whether they were
+authorized, whether the code it ran was verified, what result it produced, and
+whether it can be fully reproduced and audited.*
+
+## Agent identity & tool-call source authentication
+
+Each tool call records **who/what invoked it and with what authority**, not just
+that it happened:
+
+- `provider` + `provider_version` — the tool source (e.g. `lume-core 0.17.4`,
+  `agent-run.sh v1`).
+- `permission` + `authorized` + `scope` — the authorization (e.g. `read` on
+  `data/sample.lume`, `write`/`exec` on `programs/analyze.lume`); all must be
+  `authorized: true`.
+- `input_sha256` / `output_sha256` — **parameter digest before and after** the
+  call (the chain recomputes both, so altering a tool's input or output breaks
+  the chain).
+- `agent.identity` — `agent_id` / `host` / `runner` / `policy` / `authorized_by`.
+- `data_source` — external data source **version fingerprint** (`sha256` + `version`).
+
+**Optional signature**: set `LUME_EVIDENCE_KEY` and the evidence carries an
+HMAC-SHA256 over its canonical payload (`signature: {algo, key_id, value,
+signed_payload_sha}`), which `verify-chain` recomputes. Without a key there is
+no signature — the chain stays **tamper-evident** (sha256 recompute), not
+tamper-proof; the key turns a "detect drift" chain into a "verify origin" record.
 
 > **Reference implementation / demo, not production.** It is not a proof of
 > business correctness and it is not formal verification — what it expresses is

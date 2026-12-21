@@ -46,6 +46,23 @@ jobs:
           make demo
           echo "OK: agent chain intact"
 
+      - name: Agent identity + signed evidence path (LUME_EVIDENCE_KEY)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          LUME_EVIDENCE_KEY=ci-demo-signing-key-0001 bash scripts/agent-run.sh >/dev/null 2>&1 \
+            || { echo "::error::signed agent run failed"; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 - "$EV" <<'PY'
+          import json, sys
+          e = json.load(open(sys.argv[1]))
+          assert e["agent"]["agent_id"] == "lume-agent-001", "missing agent identity"
+          assert e["data_source"]["path"] == "data/sample.lume", "missing data_source fingerprint"
+          assert all(tc["authorized"] is True for tc in e["agent"]["tool_calls"]), "unauthorized tool call"
+          assert all(tc.get("input_sha256") and tc.get("output_sha256") for tc in e["agent"]["tool_calls"]), "missing tool digest"
+          assert e.get("signature", {}).get("algo") == "hmac-sha256", "missing signature"
+          print("OK: agent identity + signed evidence verified")
+          PY
+
       - name: must-reject (the gate must exit 1)
         run: |
           if bash scripts/gate.sh programs/dangling-semantic.lume; then

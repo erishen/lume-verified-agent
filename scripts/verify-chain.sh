@@ -18,14 +18,20 @@ EV="${1:-$(ls -t "$HERE"/evidence/*.json 2>/dev/null | head -1)}"
 sha() { shasum -a 256 | awk '{print $1}'; }
 REL="${PROG#"$HERE"/}"
 EVREL="${EV#"$HERE"/}"
-python3 - "$REL" "$EVREL" "$MANIFEST" "$EV" "$(sha < "$PROG")" "$(sha < "$MANIFEST")" <<'PY'
-import json, sys
-prog, ev_rel, manifest_f, ev_f, prog_sha, manifest_sha = sys.argv[1:7]
+python3 - "$REL" "$EVREL" "$MANIFEST" "$EV" "$(sha < "$PROG")" "$(sha < "$MANIFEST")" "$HERE" <<'PY'
+import json, sys, os, hashlib, hmac
+prog, ev_rel, manifest_f, ev_f, prog_sha, manifest_sha, HERE = sys.argv[1:8]
 m = json.load(open(manifest_f)); e = json.load(open(ev_f))
 broken = []
 def chk(ok, link, detail):
     if ok: print("  ok   %-18s %s" % (link, detail))
     else:  broken.append(link); print("  FAIL %-18s %s" % (link, detail))
+def sha_file(p):
+    try:
+        with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+    except Exception: return None
+def sha_str(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
 print("verify-chain: %s -> %s" % (prog, ev_rel))
 chk(prog_sha == m["program"]["sha256"], "source", "program.sha256 matches (recomputed)")
 chk(m["gate"]["verdict"] == "pass", "gate", "gate.verdict == pass")
@@ -37,6 +43,41 @@ chk(e.get("run_id") == e.get("chain", {}).get("execution_run_id"), "execution", 
 ag = e.get("agent", {})
 chk(bool(ag.get("task")), "agent.task", "task=%s" % ag.get("task"))
 chk(bool(ag.get("tool_calls")) or ag.get("planning") is not None, "agent.tool_calls", "%d tool_calls, %d planning steps" % (len(ag.get("tool_calls", [])), len(ag.get("planning", []))))
+# 演进点①：Agent 身份 + 工具调用来源认证
+chk(bool(ag.get("agent_id")), "agent.id", "agent_id=%s (policy=%s)" % (ag.get("agent_id"), ag.get("identity", {}).get("policy")))
+data_f = os.path.join(HERE, "data", "sample.lume")
+gate_log = os.path.join(HERE, "build", "gate.log")
+tcs = ag.get("tool_calls", [])
+unauth = [tc for tc in tcs if tc.get("authorized") is not True]
+chk(not unauth, "agent.authorized", "all %d tool_calls authorized%s" % (len(tcs), ("; UNAUTH: " + ", ".join(tc.get("name", "?") for tc in unauth)) if unauth else ""))
+for tc in tcs:
+    name = tc.get("name")
+    exp_in = sha_str(json.dumps(tc.get("input"), sort_keys=True))
+    if name == "read_data":        exp_out = sha_file(data_f)
+    elif name == "generate_program": exp_out = prog_sha
+    elif name == "machine_verify": exp_out = sha_str(m["gate"]["verdict"] + ":" + str(sha_file(gate_log)))
+    elif name == "execute":        exp_out = e["output"]["stdout_sha256"]
+    else:                          exp_out = None
+    chk(tc.get("input_sha256") == exp_in, "tool.in[%s]" % name,
+        "input_sha256 %s" % ("ok" if tc.get("input_sha256") == exp_in else "MISMATCH"))
+    chk(tc.get("output_sha256") == exp_out, "tool.out[%s]" % name,
+        "output_sha256 %s" % ("ok" if tc.get("output_sha256") == exp_out else "MISMATCH"))
+ds = e.get("data_source", {})
+ds_ok = ds.get("sha256") == sha_file(data_f)
+chk(ds_ok, "data_source", "sha256 %s (%s %s)" % ("ok" if ds_ok else "MISMATCH", ds.get("path"), ds.get("version", "")))
+# 可选签名
+sig = e.get("signature")
+if sig:
+    key = os.environ.get("LUME_EVIDENCE_KEY")
+    if key:
+        no_sig = dict(e); no_sig.pop("signature", None)
+        canonical = json.dumps(no_sig, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        expect = hmac.new(key.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+        chk(sig.get("value") == expect, "signature", "hmac %s (algo=%s)" % ("ok" if sig.get("value") == expect else "MISMATCH", sig.get("algo")))
+    else:
+        print("  note  signature          present (key_id=%s) but LUME_EVIDENCE_KEY unset — not verified" % sig.get("key_id"))
+else:
+    print("  note  signature          absent — tamper-evident only (sha256 recompute, not a signature)")
 if broken:
     print("\nCHAIN BROKEN at: " + ", ".join(broken)); sys.exit(1)
 print("\nCHAIN INTACT — this agent run traces back to a source that passed the machine gate")

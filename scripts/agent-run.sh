@@ -13,12 +13,27 @@ LLM=0
 TASK="${TASK:-data-analysis}"   # 交互演示用：用户输入的任务描述流入 planning/evidence
 
 # ① Agent 规划记录（planning + tool_calls）——真实 Agent 的决策快照
+#    含 Agent 身份（identity）与工具调用来源认证元数据
+#    （provider / provider_version / permission / authorized / scope / input）。
 mkdir -p "$HERE/build"
-python3 - "$HERE/build/agent-plan.json" "$TASK" <<'PY'
-import json, sys, time
-out, task = sys.argv[1], sys.argv[2]
+python3 - "$HERE/build/agent-plan.json" "$TASK" "$PROG" <<'PY'
+import json, sys, time, socket, hashlib, os
+out, task, prog = sys.argv[1], sys.argv[2], sys.argv[3]
+def sha_file(p):
+    with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
+def sha_json(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+rel = os.path.relpath(prog, os.path.dirname(os.path.dirname(prog)))
 plan = {
-    "schema": "lume-agent-plan/1",
+    "schema": "lume-agent-plan/2",
+    "agent": {
+        "agent_id": "lume-agent-001",
+        "agent_version": "v1",
+        "host": socket.gethostname(),
+        "runner": "agent-run.sh",
+        "policy": "allow-read-analyze",       # 权限策略：读数据 + 生成/验证/执行分析程序
+        "authorized_by": "policy-allow-read-analyze",
+    },
     "task": task,
     "model": "scripted-replay",  # 脚本回放；--llm 时由 llm-generate.sh 填真实模型
     "planning": [
@@ -28,17 +43,33 @@ plan = {
         {"step": 4, "intent": "aggregate by category", "action": "two-pass: unique categories + sum"},
         {"step": 5, "intent": "emit report", "action": "print rows/total_units/mean_price + per-category"},
     ],
+    # 工具调用：来源认证（provider/version）+ 权限（permission/authorized/scope）
+    # + 调用前参数摘要（input_sha256）。调用后摘要（output_sha256）由 run-verified.sh
+    # 在执行后计算并写入 evidence（plan 只声明「打算怎么做」）。
     "tool_calls": [
-        {"seq": 1, "name": "read_data", "input": {"source": "data/sample.lume"}, "status": "ok"},
-        {"seq": 2, "name": "generate_program", "input": {"target": "programs/analyze.lume"}, "status": "ok"},
-        {"seq": 3, "name": "machine_verify", "input": {"gate": "verify-ai-lume.sh"}, "status": "pending"},
-        {"seq": 4, "name": "execute", "input": {"runtime": "lume-core-interp"}, "status": "pending"},
+        {"seq": 1, "name": "read_data", "provider": "lume-core", "provider_version": "0.17.4",
+         "permission": "read", "authorized": True, "scope": "data/sample.lume",
+         "input": {"source": "data/sample.lume"}, "status": "ok"},
+        {"seq": 2, "name": "generate_program", "provider": "agent-run.sh", "provider_version": "v1",
+         "permission": "write", "authorized": True, "scope": rel,
+         "input": {"target": rel, "task": task}, "status": "ok"},
+        {"seq": 3, "name": "machine_verify", "provider": "verify-ai-lume.sh", "provider_version": "0.17.4",
+         "permission": "exec", "authorized": True, "scope": rel,
+         "input": {"gate": "verify-ai-lume.sh", "program": rel}, "status": "pending"},
+        {"seq": 4, "name": "execute", "provider": "lume-core", "provider_version": "0.17.4",
+         "permission": "exec", "authorized": True, "scope": rel,
+         "input": {"runtime": "lume-core-interp", "program": rel}, "status": "pending"},
     ],
+    "data_source": {"path": "data/sample.lume", "version": "v1",
+                    "sha256": sha_file(os.path.join(os.path.dirname(os.path.dirname(prog)), "data", "sample.lume"))},
     "generated_at": int(time.time()),
 }
+for tc in plan["tool_calls"]:
+    tc["input_sha256"] = sha_json(tc["input"])
 json.dump(plan, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 print("agent plan written:", out)
 print("  task:", plan["task"], " model:", plan["model"], " tool_calls:", len(plan["tool_calls"]))
+print("  agent_id:", plan["agent"]["agent_id"], " policy:", plan["agent"]["policy"])
 PY
 
 echo "== ② codegen + gate =="

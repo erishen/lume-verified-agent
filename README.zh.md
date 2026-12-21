@@ -26,11 +26,34 @@ agent.chain =
 && evidence.build.manifest_sha256 == sha256(manifest)
 && evidence.execute.output_sha == recompute(execute)
 && evidence.tool_calls[].output_hash == recompute(...)
+&& evidence.agent.agent_id   == recorded identity
+&& evidence.tool_calls[].authorized == true
+&& evidence.tool_calls[].input_sha256  == recompute(input)
+&& evidence.tool_calls[].output_sha256 == recompute(output)
+&& evidence.data_source.sha256 == sha256(data source)
+&& (evidence.signature == null || verify(evidence.signature))
 ```
 
 任何一环被改，`verify-chain` 重算即断链——每次运行都能回答：**这个 Agent
-为什么执行、用了什么输入和工具、执行的代码是否经过验证、实际产生什么结果、
+为什么执行、用了什么输入和工具、是否经过授权、执行的代码是否经过验证、实际产生什么结果、
 能否完整复现和审计。**
+
+## Agent 身份与工具调用来源认证
+
+每个工具调用不只记录「发生了什么」，还记录**谁/用什么发起的、是否授权**：
+
+- `provider` + `provider_version` —— 工具来源（如 `lume-core 0.17.4`、`agent-run.sh v1`）。
+- `permission` + `authorized` + `scope` —— 权限（如对 `data/sample.lume` `read`、对
+  `programs/analyze.lume` `write`/`exec`），全部须 `authorized: true`。
+- `input_sha256` / `output_sha256` —— **调用前/后参数摘要**（链条重算两者，改工具输入或
+  输出即断链）。
+- `agent.identity` —— `agent_id` / `host` / `runner` / `policy` / `authorized_by`。
+- `data_source` —— 外部数据源**版本指纹**（`sha256` + `version`）。
+
+**可选签名**：设 `LUME_EVIDENCE_KEY`，evidence 携带对原文的 HMAC-SHA256
+（`signature: {algo, key_id, value, signed_payload_sha}`），`verify-chain` 重算校验。
+无 key 则无签名——链条仍是 **tamper-evident**（sha256 重算，非 tamper-proof）；
+有 key 则从「检测漂移」升级为「校验来源」。
 
 > **参考实现 / demo，非生产。** 不是业务正确性证明，也不是形式化验证——它表达的是
 > **在 AI Agent 生成代码之后，如何建立可信的执行与交付体系**（文章第四阶段「Verified Agent」）。
