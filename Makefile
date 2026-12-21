@@ -37,6 +37,12 @@ demo-verify-chain:
 demo-llm:
 	@bash $(S)/agent-run.sh --llm
 
+web:
+	@python3 $(HERE)server/demo_server.py --port $(if $(PORT),$(PORT),8787)
+
+web-llm:
+	@python3 $(HERE)server/demo_server.py --port $(if $(PORT),$(PORT),8787) --llm
+
 demo-reject:
 	@echo "must-reject path: a semantic-dangling program is rejected by the gate"
 	@bash $(S)/gate.sh $(HERE)programs/dangling-semantic.lume || true

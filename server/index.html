@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lume-verified-agent · 可交互端到端演示</title>
+<style>
+  :root {
+    --bg:#0f1117; --panel:#161a22; --panel2:#1c212c; --line:#2a3140;
+    --text:#e6e9ef; --muted:#8b93a7; --accent:#5b8cff; --green:#3fce8a;
+    --red:#ff5f6d; --amber:#f5b942;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif; }
+  .wrap { max-width:1120px; margin:0 auto; padding:28px 20px 80px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:13.5px; margin-bottom:24px; }
+  .sub a { color:var(--accent); text-decoration:none; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin-bottom:18px; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  label { font-size:13px; color:var(--muted); }
+  select, input[type=text] { background:var(--panel2); color:var(--text); border:1px solid var(--line);
+        border-radius:8px; padding:9px 12px; font-size:14px; outline:none; min-width:220px; }
+  select:focus, input[type=text]:focus { border-color:var(--accent); }
+  button { background:var(--accent); color:#fff; border:none; border-radius:8px; padding:10px 20px;
+        font-size:14px; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.secondary { background:var(--panel2); color:var(--text); border:1px solid var(--line); }
+  .toggle { display:flex; align-items:center; gap:8px; }
+  .toggle input { accent-color:var(--accent); width:16px; height:16px; }
+  h2 { font-size:15px; margin:0 0 14px; font-weight:600; }
+  /* 阶段流水线 */
+  .stages { display:grid; grid-template-columns:repeat(7,1fr); gap:8px; }
+  @media (max-width:900px){ .stages { grid-template-columns:repeat(2,1fr);} }
+  .stage { background:var(--panel2); border:1px solid var(--line); border-radius:10px;
+           padding:10px 12px; text-align:center; position:relative; min-height:78px;
+           display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px;
+           transition:border-color .3s, background .3s; }
+  .stage .ic { font-size:17px; }
+  .stage .nm { font-size:12.5px; font-weight:600; color:var(--text); }
+  .stage .ds { font-size:11px; color:var(--muted); }
+  .stage.pending { opacity:.55; }
+  .stage.running { border-color:var(--accent); background:rgba(91,140,255,.08); }
+  .stage.done { border-color:var(--green); background:rgba(63,206,138,.08); }
+  .stage.error { border-color:var(--red); background:rgba(255,95,109,.08); }
+  .spinner { width:14px; height:14px; border:2px solid var(--accent); border-top-color:transparent;
+             border-radius:50%; animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg);} }
+  /* 日志 */
+  .log { background:#0b0d12; border:1px solid var(--line); border-radius:10px; padding:12px 14px;
+         font:12.5px/1.6 "SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
+         max-height:260px; overflow-y:auto; white-space:pre-wrap; word-break:break-word; color:#c6cdda; }
+  /* 链判定 */
+  .verdict { border-radius:10px; padding:12px 16px; font-weight:600; font-size:14px; display:none; }
+  .verdict.intact { display:block; background:rgba(63,206,138,.1); border:1px solid var(--green); color:var(--green); }
+  .verdict.broken { display:block; background:rgba(255,95,109,.1); border:1px solid var(--red); color:var(--red); }
+  pre.json { background:#0b0d12; border:1px solid var(--line); border-radius:10px; padding:14px 16px;
+             font:12.5px/1.6 "SFMono-Regular",Menlo,Consolas,monospace; overflow-x:auto; color:#c6cdda; max-height:420px; }
+  .hint { font-size:12px; color:var(--muted); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>lume-verified-agent · 可交互端到端演示</h1>
+  <div class="sub">
+    输入一个数据分析任务 → 观察 Agent <b>planning → tool_calls → codegen → verify → build → execute → evidence</b> 实时推进 → 查看 Evidence。
+    参考实现 / demo，非生产 · <a href="https://github.com/erishen/lume-verified-agent" target="_blank">erishen/lume-verified-agent</a>
+  </div>
+
+  <div class="card">
+    <h2>① 输入任务</h2>
+    <div class="row">
+      <select id="preset"></select>
+      <input type="text" id="task" placeholder="或直接输入数据分析任务…" style="flex:1;min-width:320px">
+      <select id="scenario"></select>
+      <label class="toggle"><input type="checkbox" id="llm"> 真实 LLM 生成（需 LLM_API_KEY）</label>
+      <button id="run">▶ 运行</button>
+      <button id="reset" class="secondary hidden">重置</button>
+    </div>
+    <div class="hint" id="hint" style="margin-top:8px">数据源：<code>data/sample.lume</code>（5 行，平行数组导出，三后端逐字节一致）。</div>
+  </div>
+
+  <div class="card hidden" id="pipelineCard">
+    <h2>② Agent 全链路（实时）</h2>
+    <div class="stages" id="stages"></div>
+    <div class="verdict" id="verdict"></div>
+  </div>
+
+  <div class="card hidden" id="logCard">
+    <h2>③ 运行日志</h2>
+    <div class="log" id="log"></div>
+  </div>
+
+  <div class="card hidden" id="evCard">
+    <h2>④ Evidence（agent 维度）</h2>
+    <div class="hint" style="margin-bottom:10px" id="evMeta"></div>
+    <pre class="json" id="ev"></pre>
+  </div>
+</div>
+
+<script>
+const STAGE_META = [
+  ["planning",   "Planning",   "任务分解/决策"],
+  ["tool_calls", "Tool Calls", "{seq,name,input}"],
+  ["codegen",    "Codegen",    "生成 .lume 程序"],
+  ["verify",     "Verify",     "三后端 gate"],
+  ["build",      "Build",      "manifest 锚点"],
+  ["execute",    "Execute",    "宿主运行"],
+  ["evidence",   "Evidence",   "/evidence 记录"],
+];
+const ICON = { pending:"○", running:"", done:"✓", error:"✕" };
+let pollTimer = null, currentRun = null;
+
+async function jget(u){ const r = await fetch(u); return r.ok ? r.json() : null; }
+
+function buildStages(){
+  const el = document.getElementById("stages");
+  el.innerHTML = "";
+  for (const [id, nm, ds] of STAGE_META){
+    const d = document.createElement("div");
+    d.className = "stage pending"; d.id = "st-" + id;
+    d.innerHTML = `<div class="ic">○</div><div class="nm">${nm}</div><div class="ds">${ds}</div>`;
+    el.appendChild(d);
+  }
+}
+
+function setStage(id, status){
+  const el = document.getElementById("st-" + id);
+  if (!el) return;
+  el.className = "stage " + status;
+  const ic = el.querySelector(".ic");
+  ic.textContent = status === "running" ? "" : ICON[status] || "○";
+  ic.innerHTML = status === "running" ? '<div class="spinner"></div>' : (ICON[status] || "○");
+}
+
+function reset(){
+  clearInterval(pollTimer); currentRun = null;
+  for (const id of STAGE_META.map(s=>s[0])) setStage(id, "pending");
+  document.getElementById("verdict").className = "verdict";
+  document.getElementById("log").textContent = "";
+  document.getElementById("ev").textContent = "";
+  document.getElementById("evMeta").textContent = "";
+  for (const c of ["pipelineCard","logCard","evCard"]) document.getElementById(c).classList.add("hidden");
+  document.getElementById("reset").classList.add("hidden");
+  document.getElementById("run").disabled = false;
+}
+
+async function poll(){
+  const snap = await jget("/api/run/" + currentRun);
+  if (!snap) { document.getElementById("log").textContent += "\n[client] lost run " + currentRun; return; }
+  for (const [id] of STAGE_META){
+    setStage(id, snap.phases[id] || "pending");
+  }
+  document.getElementById("log").textContent = (snap.log || []).join("\n");
+  const lg = document.getElementById("log"); lg.scrollTop = lg.scrollHeight;
+  const v = document.getElementById("verdict");
+  if (snap.chain === "intact"){ v.className = "verdict intact"; v.textContent = "✓ CHAIN INTACT — 本次运行可追溯到一份通过机器验证的源码"; }
+  else if (snap.chain === "broken"){ v.className = "verdict broken"; v.textContent = "✕ CHAIN BROKEN — 有环节被改/漂移"; }
+  if (snap.status === "done" || snap.status === "error"){
+    clearInterval(pollTimer);
+    document.getElementById("run").disabled = false;
+    document.getElementById("reset").classList.remove("hidden");
+    await showEvidence(snap);
+  }
+}
+
+async function showEvidence(snap){
+  const ev = await jget("/api/evidence/" + currentRun);
+  const card = document.getElementById("evCard");
+  if (ev){
+    card.classList.remove("hidden");
+    document.getElementById("ev").textContent = JSON.stringify(ev, null, 2);
+    const tc = (ev.agent && ev.agent.tool_calls) || [];
+    const pl = (ev.agent && ev.agent.planning) || [];
+    document.getElementById("evMeta").textContent =
+      `run_id=${ev.run_id} · task=${ev.agent && ev.agent.task} · model=${ev.agent && ev.agent.model} · planning=${pl.length} 步 · tool_calls=${tc.length} 个 · exit=${ev.output && ev.output.exit}`;
+  } else {
+    card.classList.remove("hidden");
+    document.getElementById("ev").textContent = "(evidence not ready)";
+    document.getElementById("evMeta").textContent = "";
+  }
+  card.scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+
+async function init(){
+  buildStages();
+  const t = await jget("/api/tasks");
+  const sel = document.getElementById("preset");
+  if (t && t.presets){
+    for (const p of t.presets){
+      const o = document.createElement("option");
+      o.value = p.task; o.textContent = p.label;
+      sel.appendChild(o);
+    }
+    sel.onchange = () => { document.getElementById("task").value = sel.value; };
+    if (t.presets.length) { sel.value = t.presets[0].task; document.getElementById("task").value = t.presets[0].task; }
+  }
+  if (t && t.data_source){
+    document.getElementById("hint").textContent =
+      `数据源：${t.data_source.path}（${t.data_source.rows} 行，平行数组导出，三后端逐字节一致）。默认脚本回放；LLM 生成需密钥。`;
+  }
+  const sc = document.getElementById("scenario");
+  if (t && t.scenarios){
+    for (const s of t.scenarios){
+      const o = document.createElement("option");
+      o.value = s.id; o.textContent = s.label;
+      sc.appendChild(o);
+    }
+    sc.onchange = () => {
+      const s = t.scenarios.find(x => x.id === sc.value);
+      if (s) document.getElementById("hint").textContent = s.desc;
+    };
+  }
+  document.getElementById("run").onclick = async () => {
+    const task = document.getElementById("task").value.trim();
+    if (!task){ alert("请输入一个数据分析任务"); return; }
+    const use_llm = document.getElementById("llm").checked;
+    const seed = document.getElementById("scenario").value || "analyze";
+    reset();
+    document.getElementById("run").disabled = true;
+    document.getElementById("reset").classList.remove("hidden");
+    for (const c of ["pipelineCard","logCard"]) document.getElementById(c).classList.remove("hidden");
+    document.getElementById("pipelineCard").scrollIntoView({behavior:"smooth"});
+    const r = await fetch("/api/run", {method:"POST", headers:{"Content-Type":"application/json"},
+                       body: JSON.stringify({task, use_llm, seed})});
+    const j = await r.json();
+    if (!r.ok){ document.getElementById("log").textContent = "error: " + JSON.stringify(j); document.getElementById("run").disabled=false; return; }
+    currentRun = j.run_id;
+    setStage("planning","running");
+    pollTimer = setInterval(poll, 800);
+  };
+  document.getElementById("reset").onclick = reset;
+}
+init();
+</script>
+</body>
+</html>

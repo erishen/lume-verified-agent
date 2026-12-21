@@ -1,30 +1,32 @@
 #!/usr/bin/env bash
 # agent-run.sh — Agent 级编排：planning → tool_calls → codegen → gate → build
 # → run → evidence → verify-chain。
-#   usage: agent-run.sh [--llm]
+#   usage: agent-run.sh [--llm]        # TASK env 可选，注入用户任务描述
 #   默认脚本化回放（canned agent 决策 + 种子程序，无需 LLM）；
 #   --llm 走真实 LLM（llm-generate.sh，需 LLM_API_KEY）。
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 S="$HERE/scripts"
-PROG="$HERE/programs/analyze.lume"
+PROG="${PROG:-$HERE/programs/analyze.lume}"   # 可切换种子程序（must-pass / must-reject）
 LLM=0
 [ "${1:-}" = "--llm" ] && LLM=1
+TASK="${TASK:-data-analysis}"   # 交互演示用：用户输入的任务描述流入 planning/evidence
 
 # ① Agent 规划记录（planning + tool_calls）——真实 Agent 的决策快照
 mkdir -p "$HERE/build"
-python3 - "$HERE/build/agent-plan.json" <<'PY'
+python3 - "$HERE/build/agent-plan.json" "$TASK" <<'PY'
 import json, sys, time
-out = sys.argv[1]
+out, task = sys.argv[1], sys.argv[2]
 plan = {
     "schema": "lume-agent-plan/1",
-    "task": "data-analysis",
+    "task": task,
     "model": "scripted-replay",  # 脚本回放；--llm 时由 llm-generate.sh 填真实模型
     "planning": [
-        {"step": 1, "intent": "read data source", "action": "import data/sample.lume parallel arrays"},
-        {"step": 2, "intent": "compute descriptive stats", "action": "count/total_units/mean_price"},
-        {"step": 3, "intent": "aggregate by category", "action": "two-pass: unique categories + sum"},
-        {"step": 4, "intent": "emit report", "action": "print rows/total_units/mean_price + per-category"},
+        {"step": 1, "intent": "interpret user task", "action": task},
+        {"step": 2, "intent": "read data source", "action": "import data/sample.lume parallel arrays"},
+        {"step": 3, "intent": "compute descriptive stats", "action": "count/total_units/mean_price"},
+        {"step": 4, "intent": "aggregate by category", "action": "two-pass: unique categories + sum"},
+        {"step": 5, "intent": "emit report", "action": "print rows/total_units/mean_price + per-category"},
     ],
     "tool_calls": [
         {"seq": 1, "name": "read_data", "input": {"source": "data/sample.lume"}, "status": "ok"},
