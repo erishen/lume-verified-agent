@@ -1,0 +1,7 @@
+{"rows":[
+  {"product":"Widget A","category":"Electronics","price":299.99,"units":120},
+  {"product":"Widget B","category":"Electronics","price":199.50,"units":80},
+  {"product":"Gadget C","category":"Tools","price":49.99,"units":300},
+  {"product":"Gadget D","category":"Tools","price":79.00,"units":150},
+  {"product":"Gizmo E","category":"Home","price":129.00,"units":60}
+]}

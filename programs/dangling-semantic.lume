@@ -1,0 +1,10 @@
+// programs/dangling-semantic.lume — must-reject 种子。
+// 语义层悬空：//@semantic 声明了 `missing_total`，但程序既未定义也未打印它，
+// 机器 gate（verify-ai-semantics.sh 静态结构核对）必须拒绝，counter-example
+// 落盘供 LLM 重试消费——「AI 写、机器验、机器教」的闭环。
+//   LUME_BIN=<lume-core>/bin/lume-core <lume-core>/scripts/verify-ai-lume.sh programs/dangling-semantic.lume
+//@semantic missing_total: total_units > 100
+
+let rows = 5;
+let total_units = 710;
+print("rows = " + str(rows));

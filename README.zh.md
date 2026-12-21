@@ -1,0 +1,117 @@
+# lume-verified-agent
+
+> **简体中文** · [English](README.md)
+
+**让一个真 Agent 完成有实际意义的任务，而且整个过程可审计、可复现、可反查。**
+
+这是《Verified Execution 落地》一文的延伸：把「程序级验证执行链」升级为
+**「Agent 级可审计执行链」**。任务＝数据分析（Agent 读数据源 → 生成 `.lume`
+分析脚本 → 机器验证 → 执行 → 输出报告），全链路记录：
+
+- **planning** —— Agent 的任务分解 / 决策（为什么这么做）。
+- **tool_calls** —— 每步工具调用 `{seq, name, input, status}`。
+- **codegen** —— 生成的 `.lume` 程序（源码 sha）。
+- **verify** —— 复用 lume-core 三后端 gate（不动）。
+- **build** —— 构建清单（program sha + 每腿 stdout sha256）。
+- **execute** —— 宿主运行 + 输出 sha。
+- **evidence** —— `/evidence`（agent 维度）：model / run_id / 完整执行审计。
+
+链条不变量（Agent 级）：
+
+```
+agent.chain =
+   agent.run_id == evidence.agent.run_id
+&& codegen.program_sha == manifest.program.sha256
+&& manifest.gate.verdict == "pass"
+&& evidence.build.manifest_sha256 == sha256(manifest)
+&& evidence.execute.output_sha == recompute(execute)
+&& evidence.tool_calls[].output_hash == recompute(...)
+```
+
+任何一环被改，`verify-chain` 重算即断链——每次运行都能回答：**这个 Agent
+为什么执行、用了什么输入和工具、执行的代码是否经过验证、实际产生什么结果、
+能否完整复现和审计。**
+
+> **参考实现 / demo，非生产。** 不是业务正确性证明，也不是形式化验证——它表达的是
+> **在 AI Agent 生成代码之后，如何建立可信的执行与交付体系**（文章第四阶段「Verified Agent」）。
+
+> **它验证什么（诚实口径）。** 机器 gate 验证的是：类型检查 + **固定语料**上的三后端
+> （interp / IR-text / libLLVM）stdout 两两一致 + fuzz 巡逻 + `//@semantic` 静态结构核对。
+> **不是**业务正确性证明。链条是 **sha256 重算**（非签名）：能同时改写源码与清单的
+> 篡改者可以伪造链——tamper-evident，非 tamper-proof。
+
+> **依赖。** 复用兄弟仓 `lume-core`（验证门）与 `lume-verified-exec`（链条范式）；LLM
+> 生成步骤**可选**（`make demo` 脚本回放无需 LLM）。
+
+## 状态
+
+**骨架已实现并端到端验证。** `make demo` 跑通 `planning → codegen → gate →
+build → run → evidence → verify-chain`，`CHAIN INTACT`。三个验收场景通过：
+
+1. **agent 全链完整**：`analyze.lume` 过 gate（三后端一致 + fuzz + `//@semantic`）→
+   清单 → 宿主运行 → `/evidence`（agent 维度）→ `verify-chain` 全绿。
+2. **must-reject + 回喂**：`dangling-semantic.lume` 被 gate 拒（语义 `missing_total` 悬空），
+   `counter-example` 落盘 `build/gate.log` 供 LLM 重试消费。
+3. **篡改检测**：改一字节源码 → `verify-chain` 在 `source` 断链并指出断点。
+
+## 快速运行
+
+```bash
+# 脚本回放（无需 LLM）：planning -> codegen -> gate -> build -> run -> evidence -> verify-chain
+make demo
+
+# 篡改检测（应断链）
+make demo-tamper
+
+# must-reject（gate 拒 + counter-example）
+make demo-reject
+
+# 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
+make demo-llm
+```
+
+## `/evidence` 端点（agent 维度）
+
+复用宿主 `agent-httpd` 的 `/evidence`（`LUME_EVIDENCE_DIR` 指向 `evidence/`）：
+`GET /evidence` 索引、`GET /evidence/<run_id>` 完整执行证据记录（含 `agent`
+维度：task / model / planning / tool_calls）。只读 GET/HEAD，写方法 405；
+`run_id` 按安全文件名校验，杜绝路径穿越。
+
+## 复用清单
+
+| 需要 | 现成来源 |
+|---|---|
+| 类型检查 + 三后端一致 + fuzz + 语义核对 | `lume-core/scripts/verify-ai-lume.sh` + `verify-ai-semantics.sh` |
+| 构建清单 + 每腿 stdout sha256 | `scripts/build-manifest.sh`（本仓，复用 lume-verified-exec 逻辑） |
+| 执行 + 证据链 + `/evidence` 端点 | `scripts/run-verified.sh` + agent-httpd `/evidence` |
+| Agent 规划/工具调用记录 | `scripts/agent-run.sh`（新建） |
+| 宿主运行时 / 语言本体 | `work/lume/lume`（agent-httpd）/ `work/lume/lume-core` |
+
+## 目录
+
+```
+lume-verified-agent/
+├── PLAN.md                 # 设计：Agent 级链条、不变量、数据流、验收场景
+├── README.md / README.zh.md
+├── Makefile                # demo / demo-llm / demo-reject / demo-tamper / clean
+├── data/sample.lume        # 数据源（平行数组导出）
+├── programs/
+│   ├── analyze.lume        # must-pass：Agent 生成的数据分析脚本（三后端一致）
+│   └── dangling-semantic.lume  # must-reject：语义悬空
+├── scripts/
+│   ├── agent-run.sh        # ① 编排：planning→tool_calls→codegen→gate→build→run→evidence→verify-chain
+│   ├── gate.sh             # ② 跑验证门
+│   ├── build-manifest.sh   # ③ 构建清单（sha256 锚点）
+│   ├── run-verified.sh     # ④ 宿主运行 + Agent 级证据
+│   └── verify-chain.sh     # ⑤ 重算哈希验链 / 篡改检测
+├── docs/ARCHITECTURE.md    # 数据流图 + 链条不变量 + 诚实口径
+├── build/                  # 产物（manifest.json / agent-plan.json / gate.log）
+└── evidence/               # 追加式运行证据（agent 维度）
+```
+
+## 数据表示说明
+
+Lume 原生后端对 **struct 数组元素的字段访问**（`rows[i].field`）有限制（text
+后端生成错误 LLVM），故 demo 用**平行数组**（`string[]`/`float[]`/`int[]`）——
+三后端逐字节一致的最稳表示。读外部 CSV/JSON（`read_file`+`json`）是待定决策
+（`PLAN.md` §8 D），需原生数据内建或显式类型才能保持三后端一致。

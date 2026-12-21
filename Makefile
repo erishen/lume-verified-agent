@@ -1,0 +1,52 @@
+# lume-verified-agent — Verified Agent demo pipeline.
+#   make demo            # end-to-end (scripted replay): planning -> gate -> build -> run -> evidence -> verify-chain
+#   make demo-llm        # end-to-end (REAL LLM): generate -> gate -> build -> run -> evidence -> verify-chain
+#   make demo-reject     # must-reject path (counter-example fed back)
+#   make demo-tamper     # chain-break detection
+SHELL := /bin/bash
+HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+PROG  := $(HERE)programs/analyze.lume
+S     := $(HERE)scripts
+
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-reject demo-tamper clean
+
+demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
+	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
+
+demo-plan:
+	@bash $(S)/agent-run.sh --plan-only 2>/dev/null || bash $(S)/agent-run.sh 2>/dev/null | head -0; echo "(planning recorded in build/agent-plan.json)"
+
+demo-gate:
+	@bash $(S)/gate.sh $(PROG)
+
+demo-build:
+	@bash $(S)/build-manifest.sh $(PROG)
+
+demo-run:
+	@bash $(S)/run-verified.sh $(PROG)
+
+demo-evidence:
+	@EV=$$(ls -t $(HERE)evidence/*.json 2>/dev/null | head -1); \
+	if [ -z "$$EV" ]; then echo "no evidence yet — run make demo-run"; exit 1; fi; \
+	echo "== latest evidence: $$EV =="; \
+	python3 -c "import json,sys; e=json.load(open(sys.argv[1])); print('run_id :',e['run_id']); print('task   :',e['agent']['task']); print('model  :',e['agent']['model']); print('tools  :',len(e['agent']['tool_calls'])); print('exit   :',e['output']['exit']); print('chain  :',e['chain']); print('stdout :'); print('\n'.join(e['output']['stdout']))" "$$EV"
+
+demo-verify-chain:
+	@bash $(S)/verify-chain.sh $(PROG)
+
+demo-llm:
+	@bash $(S)/agent-run.sh --llm
+
+demo-reject:
+	@echo "must-reject path: a semantic-dangling program is rejected by the gate"
+	@bash $(S)/gate.sh $(HERE)programs/dangling-semantic.lume || true
+
+demo-tamper:
+	@cp $(PROG) /tmp/lume-va-tamper.lume
+	@echo "// tamper: source modified after verification" >> /tmp/lume-va-tamper.lume
+	@echo "== tamper test: modified source should break the chain =="
+	@bash $(S)/verify-chain.sh /tmp/lume-va-tamper.lume || true
+
+clean:
+	@rm -rf $(HERE)build $(HERE)evidence
+	@echo "cleaned build/ and evidence/"

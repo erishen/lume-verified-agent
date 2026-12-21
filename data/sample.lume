@@ -1,0 +1,10 @@
+// data/sample.lume — 示例数据集（Agent 分析的数据源）。
+// 以 .lume 模块形式提供（平行数组导出），保证三个后端（interp / text / llvm）
+// 读到同一份数据、产出逐字节一致的 stdout——不引入 cwd/路径敏感性。
+// 平行数组（string[] / float[] / int[]）是 native 三后端一致的最稳表示
+// （struct 数组元素 . 字段访问在 native 有限制，见 lume-core「数组元素字段」）。
+// 若需读外部 CSV/JSON（read_file + json），见 PLAN.md §8 待定决策 D。
+export let PRODUCTS: string[] = ["Widget A", "Widget B", "Gadget C", "Gadget D", "Gizmo E"];
+export let CATEGORIES: string[] = ["Electronics", "Electronics", "Tools", "Tools", "Home"];
+export let PRICES: float[] = [299.99, 199.50, 49.99, 79.00, 129.00];
+export let UNITS: int[] = [120, 80, 300, 150, 60];

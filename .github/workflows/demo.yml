@@ -1,0 +1,63 @@
+name: demo
+
+# Build lume-core (the gate + language), then run the Verified Agent demo
+# end-to-end: agent full chain, must-reject, and tamper detection. The LLM
+# generation step is NOT exercised here (it needs an OpenAI-compatible endpoint
+# + key); `make demo` runs the whole chain on the scripted replay with no LLM.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verified-agent:
+    runs-on: ubuntu-latest
+    env:
+      # The demo's scripts read LUME_CORE (default: sibling ../lume-core). In
+      # CI we clone lume-core to /tmp and point the env at it.
+      LUME_CORE: /tmp/lume-core
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lightweight secret / leak scan
+        run: |
+          if grep -rnE "sk-[A-Za-z0-9]{20,}|api[_-]?key[[:space:]]*=[[:space:]]*['\"][A-Za-z0-9]{16,}" \
+              --include='*.sh' --include='*.md' --include='*.lume' --include='Makefile' \
+              --include='*.yml' . ; then
+            echo "::error::possible secret in tracked files"; exit 1
+          fi
+          echo "OK: no secrets"
+
+      - name: Install deps for the lume-core build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libcrypt-dev libsqlite3-dev clang python3
+
+      - name: Checkout lume-core (the gate + language, MIT)
+        run: |
+          git clone --depth 1 https://github.com/erishen/lume-core.git "$LUME_CORE"
+
+      - name: Build lume-core (HAVE_LLVM=0 -> 2-backend gate, fast and portable)
+        run: |
+          make -C "$LUME_CORE" HAVE_LLVM=0 -j4
+
+      - name: Verified Agent demo — full chain
+        run: |
+          make demo
+          echo "OK: agent chain intact"
+
+      - name: must-reject (the gate must exit 1)
+        run: |
+          if bash scripts/gate.sh programs/dangling-semantic.lume; then
+            echo "::error::dangling-semantic.lume should have been rejected"; exit 1
+          fi
+          echo "OK: dangling-semantic.lume rejected by the gate"
+
+      - name: Tamper detection (verify-chain must break)
+        run: |
+          cp programs/analyze.lume /tmp/lume-va-tamper.lume
+          echo "// tamper: source modified after verification" >> /tmp/lume-va-tamper.lume
+          if bash scripts/verify-chain.sh /tmp/lume-va-tamper.lume; then
+            echo "::error::tampered source should break the chain"; exit 1
+          fi
+          echo "OK: chain broke on the tampered source"

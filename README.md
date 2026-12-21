@@ -1,0 +1,132 @@
+# lume-verified-agent
+
+> **English** · [简体中文](README.zh.md)
+
+**Make a real Agent complete a meaningful task, with the whole run auditable, reproducible, and traceable.**
+
+This is the extension of *Verified Execution, Landed*: it upgrades the
+program-level verification-execution chain into an **Agent-level auditable
+execution chain**. The task is data analysis (the Agent reads a data source →
+generates a `.lume` analysis script → the machine verifies it → it runs →
+outputs a report), recorded end-to-end:
+
+- **planning** — the Agent's task decomposition / decisions (why it acted).
+- **tool_calls** — each tool call `{seq, name, input, status}`.
+- **codegen** — the generated `.lume` program (source sha).
+- **verify** — reuses lume-core's three-backend gate (unchanged).
+- **build** — the build manifest (program sha + per-leg stdout sha256).
+- **execute** — the host run + output sha.
+- **evidence** — `/evidence` (agent dimension): model / run_id / full audit record.
+
+Chain invariant (Agent-level):
+
+```
+agent.chain =
+   agent.run_id == evidence.agent.run_id
+&& codegen.program_sha == manifest.program.sha256
+&& manifest.gate.verdict == "pass"
+&& evidence.build.manifest_sha256 == sha256(manifest)
+&& evidence.execute.output_sha == recompute(execute)
+&& evidence.tool_calls[].output_hash == recompute(...)
+```
+
+Alter any link and `verify-chain` recomputes and the chain breaks — every run
+answers: *why this Agent acted, what input and tools it used, whether the code
+it ran was verified, what result it produced, and whether it can be fully
+reproduced and audited.*
+
+> **Reference implementation / demo, not production.** It is not a proof of
+> business correctness and it is not formal verification — what it expresses is
+> **how to build a trustworthy execution-and-delivery system for AI-Agent-generated
+> code** (stage four, "Verified Agent", of the article).
+
+> **What it verifies (honest scope).** The machine gate verifies: type check +
+> **fixed-corpus** three-backend (interp / IR-text / libLLVM) stdout pairwise
+> agreement + fuzz patrol + `//@semantic` static structural check. **Not** a
+> proof of business correctness. The chain is a **sha256 recompute** (not a
+> signature): a tamperer who can rewrite both source and manifest could forge
+> it — tamper-evident, not tamper-proof.
+
+> **Dependency.** Reuses the sibling repos `lume-core` (verification gate) and
+> `lume-verified-exec` (chain pattern); the LLM step is **optional** (`make
+> demo` scripted replay needs no LLM).
+
+## Status
+
+**Implemented and verified end-to-end.** `make demo` runs
+`planning → codegen → gate → build → run → evidence → verify-chain` with
+`CHAIN INTACT`. All three acceptance scenarios pass:
+
+1. **Agent full chain**: `analyze.lume` passes the gate (three-backend agreement
+   + fuzz + `//@semantic`) → manifest → host run → `/evidence` (agent dimension)
+   → `verify-chain` all green.
+2. **must-reject + feedback**: `dangling-semantic.lume` is rejected by the gate
+   (`semantic 'missing_total' dangles`), `counter-example` lands in
+   `build/gate.log` for the LLM retry.
+3. **Tamper detection**: change one byte of source → `verify-chain` breaks the
+   chain at `source` and names the broken link.
+
+## Quick start
+
+```bash
+# Scripted replay (no LLM): planning -> codegen -> gate -> build -> run -> evidence -> verify-chain
+make demo
+
+# Tamper detection (should break the chain)
+make demo-tamper
+
+# must-reject (gate rejects + counter-example)
+make demo-reject
+
+# Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
+make demo-llm
+```
+
+## `/evidence` endpoint (agent dimension)
+
+Reuses the host `agent-httpd` `/evidence` (`LUME_EVIDENCE_DIR` → `evidence/`):
+`GET /evidence` index, `GET /evidence/<run_id>` full execution-evidence record
+(including the `agent` dimension: task / model / planning / tool_calls).
+Read-only GET/HEAD; writer methods 405; `run_id` is validated as a safe
+filename component, so no path traversal.
+
+## Reuse list
+
+| Need | Source |
+|---|---|
+| Type check + three-backend agreement + fuzz + semantic check | `lume-core/scripts/verify-ai-lume.sh` + `verify-ai-semantics.sh` |
+| Build manifest + per-leg stdout sha256 | `scripts/build-manifest.sh` (this repo, reuses lume-verified-exec logic) |
+| Execute + evidence chain + `/evidence` endpoint | `scripts/run-verified.sh` + agent-httpd `/evidence` |
+| Agent planning / tool-call records | `scripts/agent-run.sh` (new) |
+| Host runtime / language | `work/lume/lume` (agent-httpd) / `work/lume/lume-core` |
+
+## Layout
+
+```
+lume-verified-agent/
+├── PLAN.md                 # design: Agent-level chain, invariant, data flow, scenarios
+├── README.md / README.zh.md
+├── Makefile                # demo / demo-llm / demo-reject / demo-tamper / clean
+├── data/sample.lume        # data source (parallel-array exports)
+├── programs/
+│   ├── analyze.lume        # must-pass: Agent-generated data analysis script (three-backend consistent)
+│   └── dangling-semantic.lume  # must-reject: dangling semantic
+├── scripts/
+│   ├── agent-run.sh        # ① orchestration: planning→tool_calls→codegen→gate→build→run→evidence→verify-chain
+│   ├── gate.sh             # ② run the verification gate
+│   ├── build-manifest.sh   # ③ build manifest (sha256 anchor)
+│   ├── run-verified.sh     # ④ host run + Agent-level evidence
+│   └── verify-chain.sh     # ⑤ recompute hashes / tamper detection
+├── docs/ARCHITECTURE.md    # data-flow diagram + chain invariant + honest scope
+├── build/                  # artifacts (manifest.json / agent-plan.json / gate.log)
+└── evidence/               # append-only run evidence (agent dimension)
+```
+
+## Data representation note
+
+Lume's native backends have a known limit on **struct-array element field
+access** (`rows[i].field` generates bad LLVM in the text backend), so the demo
+uses **parallel arrays** (`string[]`/`float[]`/`int[]`) — the most stable
+three-backend-consistent representation. Reading an external CSV/JSON
+(`read_file`+`json`) is an open decision (`PLAN.md` §8 D): it needs native data
+builtins or explicit typing to keep three-backend consistency.
