@@ -88,6 +88,50 @@ else
   bash "$S/gate.sh" "$PROG" || { echo "ABORT: gate did not pass"; exit 1; }
 fi
 
+echo "== ②b policy enforcement (execution-time authorization) =="
+# Policy Decision → Enforcement：对每个工具调用做「执行前授权」判定，未授权则拦截。
+# authorized 不再只是记录元数据，而是由 policy-engine.sh 实际判定；DENY 的调用
+# 在工具执行前被拦截（不产生副作用）。execute 只允许运行通过 gate 的程序。
+# LUME_UNAUTHORIZED_DEMO=1 演示越权：execute 尝试运行未验证程序 → DENY。
+UNAUTH="${LUME_UNAUTHORIZED_DEMO:-0}"
+python3 - "$HERE/build/agent-plan.json" "$HERE/build/enforcement.json" "$PROG" "$UNAUTH" "$S" <<'PY'
+import json, sys, subprocess, os
+plan_f, enf_f, prog, demo, S = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+plan = json.load(open(plan_f))
+policy = plan["agent"].get("policy", "allow-read-analyze")
+prog_norm = os.path.abspath(prog)
+decisions = []
+for tc in plan["tool_calls"]:
+    tool = tc["name"]; scope = tc.get("scope", "")
+    if demo == "1" and tool == "execute":
+        scope = "programs/evil.lume"          # 越权：未经验证的程序
+        tc["scope"] = scope
+    # 判定用绝对路径（execute 须与已验证程序逐字节一致），记录保留原始 scope
+    decide_scope = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(prog)), scope)) \
+        if tool == "execute" and not os.path.isabs(scope) else scope
+    r = subprocess.run(["bash", os.path.join(S, "policy-engine.sh"), "decide",
+                        tool, decide_scope, policy, prog_norm], capture_output=True, text=True)
+    decision = r.stdout.strip()
+    allowed = (decision == "ALLOW")
+    decisions.append({"seq": tc["seq"], "tool": tool, "scope": scope,
+                      "decision": decision, "authorized": allowed})
+    tc["authorized"] = allowed
+    if not allowed:
+        tc["denial"] = {"reason": decision.split(":", 1)[1] if ":" in decision else decision,
+                        "enforced": True}
+enf = {"schema": "lume-agent-enforcement/1", "policy": policy,
+       "verified_program": prog_norm, "decisions": decisions}
+json.dump(enf, open(enf_f, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+json.dump(plan, open(plan_f, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+for d in decisions:
+    flag = "ALLOW" if d["authorized"] else "DENY"
+    print("  policy  %-18s %-42s -> %s" % (d["tool"], d["scope"][:42], flag))
+denied = [d for d in decisions if not d["authorized"]]
+print("  enforcement:", "all allowed" if not denied else
+      "%d denied (will be intercepted before execution): %s" % (
+          len(denied), ", ".join("%s(%s)" % (d["tool"], d["decision"].split(":", 1)[-1][:40]) for d in denied)))
+PY
+
 echo "== ③ build (manifest) =="
 bash "$S/build-manifest.sh" "$PROG" || exit 1
 

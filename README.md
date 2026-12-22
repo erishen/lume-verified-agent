@@ -63,6 +63,29 @@ signed_payload_sha}`), which `verify-chain` recomputes. Without a key there is
 no signature — the chain stays **tamper-evident** (sha256 recompute), not
 tamper-proof; the key turns a "detect drift" chain into a "verify origin" record.
 
+### Execution-time authorization (Policy Decision → Enforcement → Evidence)
+
+`authorized: true` is no longer just **recorded** authorization metadata — it is
+**actually decided** by the policy engine: `scripts/policy-engine.sh` makes the
+authorization decision **before** each tool call runs, and an unauthorized call
+is **intercepted** (not executed, no side effect), with the denial recorded in
+the evidence:
+
+```
+Policy Decision (policy-engine.sh) → Enforcement (intercept before execution) → Evidence (denial recorded)
+```
+
+- Policy `allow-read-analyze`: `read_data` only under `data/*`,
+  `generate_program`/`machine_verify` only under `programs/*|build/*`, and
+  `execute` only the **machine-verified program** (byte-identical to the verified one).
+- `make demo-unauthorized` / the web "unauthorized interception" scenario: `execute`
+  tries to run an **unverified program** (`programs/evil.lume`) → policy DENY → **not
+  executed** (no side effect) → `verify-chain` confirms `authorized: false` + a
+  `denial` record + `chain.execution.status = denied-by-policy`.
+- This directly proves "**an Agent cannot execute unverified code / cannot bypass
+  access control**" — the intercepted call never had a side effect, and the evidence
+  is independently verifiable.
+
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
@@ -117,7 +140,7 @@ references / single root / single sink / synthetic markers). The web demo's
 
 **Implemented and verified end-to-end.** `make demo` runs
 `planning → codegen → gate → build → run → evidence → verify-chain` with
-`CHAIN INTACT`. All three acceptance scenarios pass:
+`CHAIN INTACT`. Acceptance scenarios:
 
 1. **Agent full chain**: `analyze.lume` passes the gate (three-backend agreement
    + fuzz + `//@semantic`) → manifest → host run → `/evidence` (agent dimension)
@@ -127,6 +150,13 @@ references / single root / single sink / synthetic markers). The web demo's
    `build/gate.log` for the LLM retry.
 3. **Tamper detection**: change one byte of source → `verify-chain` breaks the
    chain at `source` and names the broken link.
+4. **Unauthorized interception**: `execute` tries to run an unverified program →
+   policy intercepts it **before** it runs (no side effect) → evidence records
+   `denial` + `chain.execution.status=denied-by-policy`.
+5. **Multi-agent DAG**: `evidence.dag` (collaboration + approval + recovery + merge),
+   validated structurally by `verify-chain`.
+6. **Real LLM**: `--llm` (LLM writes → gate verifies → counter-example retry);
+   CI covers it with a mock endpoint.
 
 ## Quick start
 
@@ -139,6 +169,12 @@ make demo-tamper
 
 # must-reject (gate rejects + counter-example)
 make demo-reject
+
+# Multi-agent DAG view (collaboration + approval + recovery + merge)
+make demo-dag
+
+# Unauthorized interception (execute exceeds scope → policy intercepts before execution)
+make demo-unauthorized
 
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm

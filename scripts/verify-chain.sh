@@ -48,15 +48,30 @@ chk(bool(ag.get("agent_id")), "agent.id", "agent_id=%s (policy=%s)" % (ag.get("a
 data_f = os.path.join(HERE, "data", "sample.lume")
 gate_log = os.path.join(HERE, "build", "gate.log")
 tcs = ag.get("tool_calls", [])
-unauth = [tc for tc in tcs if tc.get("authorized") is not True]
-chk(not unauth, "agent.authorized", "all %d tool_calls authorized%s" % (len(tcs), ("; UNAUTH: " + ", ".join(tc.get("name", "?") for tc in unauth)) if unauth else ""))
+denied = [tc for tc in tcs if tc.get("status") == "denied" or tc.get("denial")]
+denied_tools = [tc.get("name") for tc in denied]
+executed_unauth = [tc for tc in tcs if tc.get("authorized") is not True and tc.get("status") != "denied"]
+if denied:
+    # 预期拦截（Policy Enforcement）：denied 调用必须被拦截（未执行 + denial 记录）
+    chk(all(tc.get("authorized") is False and tc.get("denial") and tc.get("status") == "denied" for tc in denied),
+        "agent.authorized.denied", "policy intercepted: %s" % ", ".join(denied_tools))
+    chk(not executed_unauth, "agent.authorized.executed", "executed calls must be authorized")
+    chk(e.get("chain", {}).get("execution", {}).get("status") == "denied-by-policy",
+        "agent.enforcement", "chain marks execution denied-by-policy (enforced=True)")
+    ex = next((tc for tc in tcs if tc.get("name") == "execute"), {})
+    chk(ex.get("output", {}).get("intercepted") is True, "agent.enforcement.execute",
+        "execute intercepted by policy (no side effect)")
+else:
+    unauth = [tc for tc in tcs if tc.get("authorized") is not True]
+    chk(not unauth, "agent.authorized", "all %d tool_calls authorized%s" % (len(tcs), ("; UNAUTH: " + ", ".join(tc.get("name", "?") for tc in unauth)) if unauth else ""))
 for tc in tcs:
     name = tc.get("name")
     exp_in = sha_str(json.dumps(tc.get("input"), sort_keys=True))
     if name == "read_data":        exp_out = sha_file(data_f)
     elif name == "generate_program": exp_out = prog_sha
     elif name == "machine_verify": exp_out = sha_str(m["gate"]["verdict"] + ":" + str(sha_file(gate_log)))
-    elif name == "execute":        exp_out = e["output"]["stdout_sha256"]
+    elif name == "execute":
+        exp_out = sha_str("intercepted") if tc.get("status") == "denied" else e["output"]["stdout_sha256"]
     else:                          exp_out = None
     chk(tc.get("input_sha256") == exp_in, "tool.in[%s]" % name,
         "input_sha256 %s" % ("ok" if tc.get("input_sha256") == exp_in else "MISMATCH"))
@@ -132,5 +147,9 @@ else:
     print("  note  signature          absent — tamper-evident only (sha256 recompute, not a signature)")
 if broken:
     print("\nCHAIN BROKEN at: " + ", ".join(broken)); sys.exit(1)
+if e.get("chain", {}).get("execution", {}).get("status") == "denied-by-policy":
+    print("\nCHAIN INTACT — policy enforcement intercepted %s (denied call never executed, chain otherwise intact)" % (
+        ", ".join(e["chain"]["execution"].get("denied_tools", ["?"]))))
+    sys.exit(0)
 print("\nCHAIN INTACT — this agent run traces back to a source that passed the machine gate")
 PY

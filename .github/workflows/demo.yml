@@ -157,3 +157,27 @@ jobs:
           print("OK: multi-agent DAG event view verified (nodes=%d)" % len(d["nodes"]))
           PY
           grep -q "ok   dag" /tmp/dag-run.log && echo "OK: verify-chain validated the dag view"
+
+      - name: Policy enforcement (unauthorized execution is intercepted)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          LUME_UNAUTHORIZED_DEMO=1 bash scripts/agent-run.sh >/tmp/unauth-run.log 2>&1 || { echo "::error::unauthorized agent run failed"; cat /tmp/unauth-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 - "$EV" <<'PY'
+          import json, sys
+          e = json.load(open(sys.argv[1]))
+          assert e["enforcement"]["policy"] == "allow-read-analyze", "missing policy"
+          ex = [tc for tc in e["agent"]["tool_calls"] if tc["name"] == "execute"][0]
+          assert ex["authorized"] is False, "execute must be unauthorized"
+          assert ex["status"] == "denied", "execute must be denied"
+          assert ex.get("denial"), "missing denial reason"
+          assert ex["output"].get("intercepted") is True, "execute must be intercepted (no side effect)"
+          assert e["chain"]["execution"]["status"] == "denied-by-policy", "chain must mark denied-by-policy"
+          assert e["chain"]["execution"].get("enforced") is True, "enforcement must be recorded"
+          # 已执行的调用必须授权（execute 除外）
+          executed = [tc for tc in e["agent"]["tool_calls"] if tc.get("status") not in ("denied",)]
+          assert all(tc["authorized"] is True for tc in executed), "executed calls must be authorized"
+          print("OK: policy enforcement verified (execute intercepted, denial recorded, chain denied-by-policy)")
+          PY
+          grep -q "intercepted by policy" /tmp/unauth-run.log && echo "OK: run-verified reported the interception"
+          grep -q "policy enforcement" /tmp/unauth-run.log && echo "OK: agent-run ran the enforcement step"

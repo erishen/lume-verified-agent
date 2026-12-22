@@ -189,6 +189,13 @@ async function showEvidence(snap){
     const pl = (ev.agent && ev.agent.planning) || [];
     document.getElementById("evMeta").textContent =
       `run_id=${ev.run_id} · task=${ev.agent && ev.agent.task} · model=${ev.agent && ev.agent.model} · planning=${pl.length} 步 · tool_calls=${tc.length} 个 · events=${(ev.events||[]).length} 个 · exit=${ev.output && ev.output.exit}`;
+    const pol = (ev.enforcement && ev.enforcement.decisions) || [];
+    const denied = pol.filter(d => !d.authorized);
+    if (denied.length){
+      const meta = document.getElementById("evMeta");
+      meta.textContent += ` · 策略拦截：${denied.map(d => d.tool + "(" + d.scope + ")").join(", ")}`;
+      meta.style.color = "var(--warn, #f59e0b)";
+    }
     renderEvents(ev.events || [], ev.dag);
   } else {
     card.classList.remove("hidden");

@@ -19,7 +19,24 @@ sha() { shasum -a 256 | awk '{print $1}'; }
 manifest_sha=$(sha < "$MANIFEST")
 prog_sha=$(sha < "$PROG")
 RUN="$HERE/build/run.raw"
-"$BIN" "$PROG" "$@" > "$RUN" 2>/dev/null; rc=$?
+# 执行前授权（Policy Decision → Enforcement）：execute 未授权 → 拦截，不运行程序。
+# 这是「审计 ≠ 授权」的修正——authorized 由 policy-engine 实际判定，DENY 在工具
+# 执行前拦截（无副作用），evidence 记录 denial 供验证。
+ENF="$HERE/build/enforcement.json"
+EXEC_DENIED=0
+if [ -f "$ENF" ]; then
+  EXEC_AUTH=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('1' if all(x['authorized'] for x in d['decisions'] if x['tool']=='execute') else '0')" "$ENF" 2>/dev/null || echo 0)
+  if [ "$EXEC_AUTH" != "1" ]; then
+    EXEC_DENIED=1
+    echo "DENIED: execute intercepted by policy — unverified/unauthorized program will NOT run"
+    echo "  program: $PROG  (policy enforcement before execution)"
+  fi
+fi
+if [ "$EXEC_DENIED" -eq 1 ]; then
+  : > "$RUN"; rc=126   # 拦截：不执行，无副作用
+else
+  "$BIN" "$PROG" "$@" > "$RUN" 2>/dev/null; rc=$?
+fi
 tr -d '\r' < "$RUN" > "$HERE/build/run.norm"
 out_sha=$(sha < "$HERE/build/run.norm")
 ts=$(date +%s)
@@ -28,10 +45,12 @@ mkdir -p "$HERE/evidence"
 EV="$HERE/evidence/$RUN_ID.json"
 
 REL="${PROG#"$HERE"/}"
-python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$@" <<'PY'
+python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$EXEC_DENIED" "$ENF" "$@" <<'PY'
 import json, sys, os, hashlib, hmac
 manifest_f, prog, rel, manifest_sha, prog_sha, out_sha, rc, ts, run_id, ev, norm_f, plan_f, HERE = sys.argv[1:14]
-args = sys.argv[14:]
+exec_denied = sys.argv[14] == "1"
+enf_f = sys.argv[15]
+args = sys.argv[16:]
 m = json.load(open(manifest_f))
 plan = None
 if plan_f and os.path.exists(plan_f):
@@ -49,8 +68,24 @@ def sha_str(s):
 gate_log = os.path.join(HERE, "build", "gate.log")
 data_f = os.path.join(HERE, "data", "sample.lume")
 tool_calls = list((plan or {}).get("tool_calls", []))
+# 执行前授权结果（Policy Enforcement）：authorized 由 policy-engine 实际判定，
+# 未授权的调用在工具执行前被拦截，这里只负责记录（Evidence 维度）。
+enf = None
+if enf_f and os.path.exists(enf_f):
+    try: enf = json.load(open(enf_f))
+    except Exception: enf = None
+enf_by_tool = {}
+if enf:
+    for d in enf.get("decisions", []):
+        enf_by_tool.setdefault(d.get("tool"), d)
 for tc in tool_calls:
     name = tc.get("name")
+    ed = enf_by_tool.get(name)
+    if ed:
+        tc["authorized"] = ed.get("authorized", tc.get("authorized", True))
+        if not ed.get("authorized"):
+            tc["denial"] = {"reason": ed.get("decision", "DENY").split(":", 1)[-1],
+                            "enforced": True}
     if name == "read_data":
         tc["output_sha256"] = sha_file(data_f)
         tc["output"] = {"source": "data/sample.lume", "sha256": tc["output_sha256"]}
@@ -63,9 +98,17 @@ for tc in tool_calls:
         tc["output"] = {"verdict": verdict}
         tc["status"] = "ok" if verdict == "pass" else "rejected"
     elif name == "execute":
-        tc["output_sha256"] = out_sha
-        tc["output"] = {"stdout_sha256": out_sha, "exit": int(rc)}
-        tc["status"] = "ok" if rc == 0 else "failed"
+        if exec_denied:
+            tc["output_sha256"] = sha_str("intercepted")
+            tc["output"] = {"intercepted": True,
+                            "reason": (tc.get("denial") or {}).get("reason", "unauthorized"),
+                            "stdout_sha256": out_sha}
+            tc["status"] = "denied"
+            tc["authorized"] = False
+        else:
+            tc["output_sha256"] = out_sha
+            tc["output"] = {"stdout_sha256": out_sha, "exit": int(rc)}
+            tc["status"] = "ok" if rc == 0 else "failed"
 
 # 演进点②：程序级 Evidence → 事件级 Evidence。
 # 每条记录从「单条任务审计」升级为独立事件序列，各自拥有
@@ -112,9 +155,12 @@ add_event("verify", {"program": rel, "gate": "verify-ai-lume.sh"},
           {"verdict": m["gate"]["verdict"], "legs": m["gate"].get("legs", [])})
 add_event("build", {"program": rel}, {"manifest_sha256": manifest_sha})
 add_event("execute", {"program": rel, "args": args},
-          {"stdout_sha256": out_sha, "exit": int(rc)})
+          {"stdout_sha256": out_sha, "exit": int(rc),
+           "intercepted": exec_denied})
 add_event("result", {"output_sha256": out_sha},
-          {"chain": "intact", "report_lines": len(open(norm_f).read().splitlines())})
+          {"chain": "denied-by-policy" if exec_denied else "intact",
+           "report_lines": len(open(norm_f).read().splitlines()),
+           "intercepted": exec_denied})
 
 # 链条不变量（程序级 + Agent 级）
 chain = {
@@ -123,6 +169,11 @@ chain = {
     "gate_verdict": m["gate"]["verdict"],
     "execution_run_id": run_id,
 }
+# 执行前授权（Policy Enforcement）：若 execute 被拦截，chain 记录 denial 供验证
+denials = [tc for tc in tool_calls if tc.get("status") == "denied" or tc.get("denial")]
+if denials or exec_denied:
+    chain["execution"] = {"status": "denied-by-policy", "enforced": True,
+                          "denied_tools": [tc.get("name") for tc in denials]}
 evidence = {
     "schema": "lume-agent-evidence/3",
     "run_id": run_id,
@@ -137,6 +188,7 @@ evidence = {
         "planning": (plan or {}).get("planning", []),
         "tool_calls": tool_calls,                     # 来源认证 + 前后摘要
     },
+    "enforcement": enf,                                # Policy Decision → Enforcement 结果
     "data_source": (plan or {}).get("data_source", {}),  # 外部数据源版本指纹
     "events": events,                                 # 事件级 Evidence（演进点②）
     "input": {"args": args},
@@ -220,6 +272,8 @@ print("  run_id   :", run_id)
 print("  exit     :", rc)
 print("  task     :", evidence["agent"]["task"], " model:", evidence["agent"]["model"])
 print("  agent_id :", evidence["agent"]["agent_id"], " tool_calls:", len(tool_calls), " events:", len(events))
+print("  policy   :", (plan or {}).get("agent", {}).get("policy"),
+      " denied:", [tc.get("name") for tc in tool_calls if tc.get("status") == "denied"] or "none")
 print("  signed   :", bool(key), " data_source:", (plan or {}).get("data_source", {}).get("path"))
 print("  chain    :", "source(%s) -> build(%s) -> gate(%s) -> run(%s)" % (
     chain["source_sha256"][:12], chain["build_manifest_sha256"][:12],

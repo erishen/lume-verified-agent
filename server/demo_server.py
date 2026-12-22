@@ -121,6 +121,8 @@ def run_pipeline(state):
     env["PROG"] = state.prog
     if state.seed == "dag":
         env["LUME_EVENT_DAG"] = "1"   # 多 Agent DAG 演示（合成节点锚定真实链）
+    if state.seed == "unauthorized":
+        env["LUME_UNAUTHORIZED_DEMO"] = "1"   # 未授权演示：execute 越权 → policy 拦截
     cmd = [AGENT_RUN]
     if state.use_llm:
         cmd.append("--llm")
@@ -264,6 +266,8 @@ SEEDS = {
                  "desc": "语义悬空 → gate 拒 + counter-example 回喂"},
     "dag": {"label": "多 Agent DAG（协作 + 审批 + 恢复）", "path": os.path.join(HERE, "programs", "analyze.lume"),
             "desc": "真实链上叠加多 Agent 协作 / 人工审批 / 失败恢复的事件 DAG 视图（LUME_EVENT_DAG=1）"},
+    "unauthorized": {"label": "未授权拦截（policy enforcement）", "path": os.path.join(HERE, "programs", "analyze.lume"),
+                     "desc": "execute 越权（未验证程序）→ policy 在执行前拦截 → evidence 记录 denial（LUME_UNAUTHORIZED_DEMO=1）"},
 }
 
 TASKS = {
@@ -274,6 +278,7 @@ TASKS = {
         {"id": "analyze", "label": SEEDS["analyze"]["label"], "desc": SEEDS["analyze"]["desc"]},
         {"id": "dangling", "label": SEEDS["dangling"]["label"], "desc": SEEDS["dangling"]["desc"]},
         {"id": "dag", "label": SEEDS["dag"]["label"], "desc": SEEDS["dag"]["desc"]},
+        {"id": "unauthorized", "label": SEEDS["unauthorized"]["label"], "desc": SEEDS["unauthorized"]["desc"]},
     ],
     "presets": [
         {"label": "描述统计 + 按类别聚合",

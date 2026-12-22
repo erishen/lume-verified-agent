@@ -1,34 +1,37 @@
-# lume-verified-agent — Verified Agent 演示（规划）
+# lume-verified-agent — Verified Agent 演示（实现状态）
 
-> 状态：**规划阶段（骨架）**。本文档是《Verified Execution 落地》一文的延伸——
-> 把「程序级验证执行链」升级为「**Agent 级可审计执行链**」。
+> 状态：**已实现（reference implementation / demo，非生产）**。本文档是《Verified
+> Execution 落地》一文的延伸——把「程序级验证执行链」升级为「**Agent 级可审计执行链**」，
+> 并作为《Verified Agent 落地》一文（zh wp_id 132 / en wp_id 133）的可运行配套。
 >
-> 目标：让一个真正的 Agent 完成一个有实际意义的任务（数据分析脚本），
-> 并把 **planning → tool_calls → codegen → verify → build → execute → evidence**
+> 目标：让一个真正的 Agent 完成一个有实际意义的任务（数据分析脚本），并把
+> **planning → tool_calls → codegen → verify → build → execute → evidence**
 > 全链路记录成**可审计、可复现、可反查**的证据链。
 
 ---
 
 ## 1. 一句话
 
-给定一个真实任务（分析一份数据），Agent 规划并生成 `.lume` 分析脚本，
-脚本过机器 gate（复用 lume-core 三后端验证门）后执行，全程把
-「Agent 决策 → 工具调用 → 生成代码 → 验证判定 → 构建产物 → 执行结果」
-串成一条证据链，经宿主 `/evidence`（agent 维度）暴露。
+给定一个真实任务（分析一份数据），Agent 规划并生成 `.lume` 分析脚本，脚本过
+机器 gate（复用 lume-core 三后端验证门）后执行，全程把「Agent 决策 → 工具调用 →
+生成代码 → 验证判定 → 构建产物 → 执行结果」串成一条证据链，经宿主 `/evidence`
+（agent 维度）暴露。默认**脚本化回放**（无需 LLM）；`--llm` 走真实 LLM 生成
+（LLM 写程序 → gate 验证 → 反例回喂重试）。
 
 ## 2. 与上一代的对应（lume-verified-exec → lume-verified-agent）
 
 | 层级 | lume-verified-exec（程序级） | lume-verified-agent（Agent 级） | 复用 / 新建 |
 |---|---|---|---|
 | **Planning** | —（无） | Agent 的任务分解 / 决策记录（为什么这么做） | **新建** |
-| **Tool Calls** | —（无） | 每步工具调用 `{name, input_hash, output_hash, status}` | **新建** |
-| **Code Generation** | AI/LLM 生成 `.lume` 程序 | 同上（Agent 生成分析脚本） | 复用 |
+| **Tool Calls** | —（无） | 每步工具调用 `{name, provider, permission, authorized, scope, input/output_sha256}` | **新建** |
+| **Code Generation** | AI/LLM 生成 `.lume` 程序 | 同上（Agent 生成分析脚本；`--llm` 真实 LLM） | 复用 + 扩展 |
 | **Code Verification** | 三后端一致 + fuzz + `//@semantic` | 同上 | **全复用**（gate） |
 | **Verified Execution** | 构建清单 + 证据链 + `/evidence` | 同上 + **agent 维度**（model/run_id/完整审计） | 扩展 |
+| **Event Evidence** | —（无） | `events[]` 独立事件序列（event_id/parent/sequence/摘要/签名） | **新建** |
 
 > 关键：程序级链条证明「这份产物是被验过的」；Agent 级链条**再加一层**——
 > 「这个 Agent 的这次运行，为什么生成这份代码、用了什么输入/工具、产出什么结果、
-> 能不能完整复现和审计」。这正是文章第五节说的「Agent 可信执行基础设施」。
+> 能不能完整复现和审计」。
 
 ## 3. 链条不变量（Agent 级）
 
@@ -42,21 +45,29 @@ agent.chain =
 && evidence.build.manifest_sha256 == sha256(manifest) （构建产物未变）
 && evidence.execute.output_sha == recompute(execute)  （执行结果可复现）
 && evidence.tool_calls[].output_hash == recompute(...)（每步工具调用可追溯）
+&& evidence.agent.agent_id   == recorded identity      （Agent 身份）
+&& evidence.tool_calls[].authorized == true            （授权）
+&& evidence.tool_calls[].input_sha256  == recompute(input)
+&& evidence.tool_calls[].output_sha256 == recompute(output)
+&& evidence.data_source.sha256 == sha256(data source)  （数据源指纹）
+&& evidence.events[i].input_hash  == recompute(data)   （事件级：输入摘要）
+&& evidence.events[i].output_hash == recompute(output) （事件级：输出摘要）
+&& events[i].event_id unique && sequence monotonic && parent links
+&& (evidence.signature == null || verify(evidence.signature))  （可选签名）
 ```
 
-任何一环被改（agent 决策、程序、清单、gate 判定、工具调用、执行输出），
-`verify-chain` 重算即断链——每次运行都能回答：**这个 Agent 为什么执行、
-用了什么输入和工具、执行的代码是否经过验证、实际产生什么结果、能否复现和审计。**
+任何一环被改（agent 决策、程序、清单、gate 判定、工具调用、事件、执行输出），
+`verify-chain` 重算即断链。
 
 ## 4. 数据流
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
 │ ① Agent（LLM 或脚本回放）                                        │
-│    任务：分析 data/sample.csv → planning 决策 → 生成 analyze.lume │
+│    任务：分析 data/sample.lume → planning 决策 → 生成 analyze.lume │
 │    tool_calls: read(data) · validate(data) · generate(program)  │
 └───────────────┬───────────────────────────────────────────────┘
-                │ analyze.lume + agent.plan.json
+                │ analyze.lume + agent-plan.json
 ┌───────────────▼───────────────────────────────────────────────┐
 │ ② Verify Gate（现有，全复用）                                    │
 │    verify-ai-lume.sh: --check · 全后端跑 · 两两 stdout diff · fuzz│
@@ -70,57 +81,69 @@ agent.chain =
                 │ manifest.sha256
 ┌───────────────▼───────────────────────────────────────────────┐
 │ ④ Agent Runtime（宿主 lume / lume-core 解释执行）               │
-│    执行 analyze.lume（读 data/sample.csv）→ 输出报告              │
+│    执行 analyze.lume（读 data/sample.lume）→ 输出报告             │
 └───────────────┬───────────────────────────────────────────────┘
                 │ evidence/<run_id>.json（Agent 级审计记录）
 ┌───────────────▼───────────────────────────────────────────────┐
 │ ⑤ Agent Evidence（/evidence 扩展）                              │
-│    agent.run_id · planning · tool_calls · codegen · verify ·     │
-│    build · execute · output —— 完整可复现 + 可反查                │
+│    agent.run_id · planning · tool_calls · codegen · verify ·    │
+│    build · execute · output · events[]（事件级）· dag（可选 DAG 视图）│
 └───────────────────────────────────────────────────────────────┘
 ```
 
-## 5. 任务：数据分析脚本（有实际意义）
+## 5. 已实现能力
 
-**输入**：`data/sample.csv`——一份小型但真实的数据集（如若干商品/类别的
-销量与价格，或几组测量值）。**不涉金融/合规**，可安全公开。
+| 能力 | 实现 | 位置 |
+|---|---|---|
+| Agent 身份 + 来源认证 | `agent.identity`（agent_id/host/runner/policy/authorized_by） | `scripts/agent-run.sh` → `run-verified.sh` |
+| 工具调用认证 | `tool_calls[]` 带 `provider/version/permission/authorized/scope/input_sha256/output_sha256` | 同上 |
+| 数据源指纹 | `data_source`（sha256 + version） | 同上 |
+| 事件级 Evidence | `evidence.events[]`（schema `lume-agent-evidence/3`）——event_id 唯一 / parent_event_id / sequence 单调 / input+output_hash / timestamp / 事件级签名 | `run-verified.sh` |
+| 可选 HMAC 签名 | `LUME_EVIDENCE_KEY` → 整体 + 每事件 HMAC-SHA256 | `run-verified.sh` + `verify-chain.sh` |
+| 事件 DAG 视图 | `LUME_EVENT_DAG=1` → `evidence.dag`（多 Agent 协作 + 人工审批 + 失败恢复 + 汇聚，synthetic 锚定真实链） | `run-verified.sh` |
+| 真实 LLM 生成 | `scripts/llm-generate.sh`：LLM 写程序 → gate 验证 → 反例回喂重试（默认 3 次）；产物 `build/llm-generated.lume` | `scripts/llm-generate.sh` |
+| 执行前授权（Policy Enforcement） | `scripts/policy-engine.sh`：`Policy Decision → Enforcement → Evidence`——每个工具调用执行前由 policy 判定，未授权则**拦截**（不执行，无副作用）+ evidence 记录 denial；`make demo-unauthorized` / Web「未授权拦截」场景 | `scripts/policy-engine.sh` + `agent-run.sh` |
+| Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
+| 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
+| CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
 
-**输出**：Agent 生成的 `analyze.lume` 读 CSV → 计算描述统计（count/sum/mean/
-min/max、按类别聚合）→ 打印报告。脚本声明 `//@semantic`（如列数/非空断言），
-过三后端 gate。
-
-**为什么这个任务**：它完整展示 planning→codegen→verify→execute→evidence
-闭环，且能展示「Agent 用工具读数据、生成代码、机器验证、执行产出报告」的
-真实链路——不是 hello world。
-
-## 6. 复用清单（避免重造轮子）
-
-| 需要 | 现成来源 |
-|---|---|
-| 类型检查 + 三后端一致 + fuzz + 语义核对 | `lume-core/scripts/verify-ai-lume.sh` + `verify-ai-semantics.sh` |
-| 构建清单 + 每腿 stdout sha256 | `lume-verified-exec/scripts/build-manifest.sh`（可包装复用） |
-| 执行 + 证据链 + `/evidence` 端点 | `lume-verified-exec/scripts/run-verified.sh` + agent-httpd `/evidence` |
-| Agent 规划/工具调用记录 | **新建**（agent 决策 JSON + tool_calls 记录） |
-| 宿主运行时（HTTP/工具/SQLite/P2P） | `work/lume/lume`（agent-httpd） |
-| 语言本体 | `work/lume/lume-core`（bin/lume-core） |
-
-## 7. 验收场景
+## 6. 验收场景
 
 1. **agent 全链完整**：`make demo` 跑通 planning→tool_calls→codegen→gate→
    build→execute→evidence→verify-chain，`CHAIN INTACT`，/evidence 含 agent 维度。
 2. **must-reject + 回喂**：Agent 生成一个语义悬空脚本 → gate 拒 →
-   counter-example 落盘供回喂。
-3. **篡改检测**：改 agent 决策 / 程序 / 清单任一环 → verify-chain 断链并指出断点。
-4. **诚实标注**：明确写出「固定语料差分一致 + 静态结构核对，**不是**业务正确性证明；
-   sha256 重算非签名」。
+   counter-example 落盘供回喂（`make demo-reject`）。
+3. **篡改检测**：改 agent 决策 / 程序 / 清单 / 事件任一环 → verify-chain 断链并指出断点
+   （`make demo-tamper`）。
+4. **真实 LLM**：`make demo-llm` 走真实 LLM 生成（需 `LLM_API_KEY` + OpenAI 兼容端点）；
+   CI 用 mock 端点覆盖。
+5. **多 Agent DAG**：`make demo-dag` 生成 `evidence.dag`（协作 + 审批 + 恢复 + 汇聚），
+   verify-chain 校验结构。
+6. **诚实标注**：明确写出「固定语料差分一致 + 静态结构核对，**不是**业务正确性证明；
+   sha256 重算非签名；reproducible 限定为链条记录的确定性部分」。
 
-## 8. 待定决策
+## 7. 已发布
 
-- **A. 生成环节**：脚本化回放（canned agent 决策 + 程序，`make demo` 无需 LLM）先行，
-  再上真实 LLM（`make demo-llm`，OpenAI 兼容端点）。
-- **B. 证据存储**：独立 `evidence/*.json` 追加（审计友好，同上一代）。
-- **C. 形态**：独立 CLI + `/evidence` 端点（agent 维度，复用宿主）。
-- **D. 示例数据**：中性数据分析集（不涉金融/合规）。
+- 文章《[Verified Agent 落地](https://erishen.cn/lume-verified-agent/)》
+  （zh wp_id 132）+ [en](https://erishen.cn/lume-verified-agent-en/)（wp_id 133）。
+- 公开仓 [`erishen/lume-verified-agent`](https://github.com/erishen/lume-verified-agent)
+  （README zh/en + 本文档同步）。
 
-> 建议默认：A=脚本回放先行、B=独立 JSON 追加、C=独立 CLI + `/evidence`、
-> D=中性数据。与上一代一致。
+## 8. 设计能力 / 待定决策（明确标注为「设计」而非「已实现」）
+
+- **A. Policy Enforcement（执行前授权）**：**已实现**（见 §5）——`authorized` 由
+  policy-engine 在执行前实际判定，未授权拦截（无副作用）+ denial 记录。待进一步：
+  更细粒度策略（按工具/角色/数据分类）、策略版本化、denial 审计策略审计日志。
+- **B. 外部数据源**：`read_file`+`json` 读外部 CSV/JSON 目前是待定（`data/sample.lume`
+  用平行数组导出，三后端逐字节一致最稳）；外部数据源接入需独立版本指纹。
+- **C. 生产演进 Phase 2**：真产物绑定（`build.artifact.sha256` + `execution.artifact.sha256`）
+  ——把「解释器直跑源码」升级为「编译产物 ↔ 执行实例」绑定。
+- **D. 内容完整性 vs 来源可信性 vs 授权有效性 vs 执行环境证明**：当前 chain 是
+  **tamper-evident**（sha256 重算，非签名）；`LUME_EVIDENCE_KEY` 时加 HMAC（来源认证，
+  强度取决于 key 管理）。密钥与 runtime 同环境时不能防密钥窃取/环境攻破——需
+  Execution Attestation（如 TEE / 远端证明）才升级。
+- **E. 跨语言**：链条不变量与 `/evidence` 范式**与语言无关**；跨 Python/TS/Rust 或
+  Claude Code/Codex 需各自实现验证 gate + 执行环境 + 证据采集适配器（非直接复用 Lume 验证）。
+
+> 定位：**Reference Implementation / Verifiable Agent Execution Architecture**，
+> 非生产级平台。不宣称「业务正确性证明」或「形式化验证」。

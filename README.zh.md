@@ -55,6 +55,24 @@ agent.chain =
 无 key 则无签名——链条仍是 **tamper-evident**（sha256 重算，非 tamper-proof）；
 有 key 则从「检测漂移」升级为「校验来源」。
 
+### 执行前授权（Policy Decision → Enforcement → Evidence）
+
+`authorized: true` 不再只是**记录**授权元数据，而是由 **policy engine 实际判定**：
+`scripts/policy-engine.sh` 在每个工具调用**执行前**做授权决策，未授权则**拦截**（不执行，
+无副作用），evidence 记录 denial 供验证：
+
+```
+Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）→ Evidence（denial 落盘）
+```
+
+- 策略 `allow-read-analyze`：`read_data` 仅 `data/*`、`generate_program`/`machine_verify` 仅
+  `programs/*|build/*`、`execute` 仅**通过机器验证的程序**（与已验证程序逐字节一致）。
+- `make demo-unauthorized` / Web「未授权拦截」场景：execute 尝试运行**未验证程序**
+  （`programs/evil.lume`）→ policy DENY → **不执行**（无副作用）→ `verify-chain` 确认
+  `authorized: false` + `denial` 记录 + `chain.execution.status = denied-by-policy`。
+- 这直接证明「**Agent 不能执行未经验证的代码 / 不能绕过权限控制**」——被拦截的调用
+  从未产生副作用，且证据可被第三方独立验证。
+
 ## 事件级 Evidence
 
 把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
@@ -96,13 +114,17 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
 ## 状态
 
 **骨架已实现并端到端验证。** `make demo` 跑通 `planning → codegen → gate →
-build → run → evidence → verify-chain`，`CHAIN INTACT`。三个验收场景通过：
+build → run → evidence → verify-chain`，`CHAIN INTACT`。验收场景：
 
 1. **agent 全链完整**：`analyze.lume` 过 gate（三后端一致 + fuzz + `//@semantic`）→
    清单 → 宿主运行 → `/evidence`（agent 维度）→ `verify-chain` 全绿。
 2. **must-reject + 回喂**：`dangling-semantic.lume` 被 gate 拒（语义 `missing_total` 悬空），
    `counter-example` 落盘 `build/gate.log` 供 LLM 重试消费。
 3. **篡改检测**：改一字节源码 → `verify-chain` 在 `source` 断链并指出断点。
+4. **未授权拦截**：execute 尝试运行未验证程序 → policy 在执行前拦截（无副作用）→
+   evidence 记录 `denial` + `chain.execution.status=denied-by-policy`。
+5. **多 Agent DAG**：`evidence.dag`（协作 + 审批 + 恢复 + 汇聚），`verify-chain` 校验结构。
+6. **真实 LLM**：`--llm`（LLM 写程序 → gate 验证 → 反例回喂重试）；CI 用 mock 端点覆盖。
 
 ## 快速运行
 
@@ -115,6 +137,12 @@ make demo-tamper
 
 # must-reject（gate 拒 + counter-example）
 make demo-reject
+
+# 多 Agent DAG 视图（协作 + 审批 + 恢复 + 汇聚）
+make demo-dag
+
+# 未授权拦截（execute 越权 → policy 执行前拦截）
+make demo-unauthorized
 
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm
