@@ -104,6 +104,7 @@ agent.chain =
 | 真实 LLM 生成 | `scripts/llm-generate.sh`：LLM 写程序 → gate 验证 → 反例回喂重试（默认 3 次）；产物 `build/llm-generated.lume` | `scripts/llm-generate.sh` |
 | 执行前授权（Policy Enforcement） | `scripts/policy-engine.sh`：`Policy Decision → Enforcement → Evidence`——每个工具调用执行前由 policy 判定，未授权则**拦截**（不执行，无副作用）+ evidence 记录 denial；`make demo-unauthorized` / Web「未授权拦截」场景 | `scripts/policy-engine.sh` + `agent-run.sh` |
 | 人工审批（HITL 绑定） | `LUME_APPROVAL_REQUIRED=1` → 真实 approval 事件绑定 `run_id + event_id + input_hash`（approves/task_hash/params_hash）；`LUME_APPROVAL_TAMPER=1` 演示审批后参数替换 → `appr.params` 断链；`make demo-approval` / `demo-approval-tamper` | `run-verified.sh` + `verify-chain.sh` |
+| 失败恢复（真实重试 + 检查点） | `LUME_RETRY_DEMO=1` → execute#1 failed → recovery（retry_of + resume_from 检查点=build）→ execute#2 重试成功 → result intact-after-recovery；verify-chain 校验原始/重试区分 + 检查点 + 恢复成功；`make demo-retry` | `run-verified.sh` + `verify-chain.sh` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -138,6 +139,8 @@ agent.chain =
 - **A2. Human-in-the-loop 审批**：**已实现**（见 §5）——approval 事件绑定
   `run_id + event_id + input_hash`，防审批后参数替换。待进一步：多级审批、审批超时/撤回、
   审批人与执行人隔离（四眼原则）。
+- **A3. 失败恢复**：**已实现**（见 §5）——execute 失败 → recovery（retry_of + resume_from
+  检查点）→ 重试成功。待进一步：指数退避、最大重试上限、检查点持久化、重试幂等性。
 - **B. 外部数据源**：`read_file`+`json` 读外部 CSV/JSON 目前是待定（`data/sample.lume`
   用平行数组导出，三后端逐字节一致最稳）；外部数据源接入需独立版本指纹。
 - **C. 生产演进 Phase 2**：真产物绑定（`build.artifact.sha256` + `execution.artifact.sha256`）

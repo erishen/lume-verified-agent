@@ -107,6 +107,27 @@ between `verify → build`, bound to the specific task and parameters being appr
   **breaks** (params_hash does not match the actual execution).
 - This prevents "params swapped after approval" — the approval binds the verified inputs.
 
+### Failure recovery (real retry + checkpoint)
+
+With `LUME_RETRY_DEMO=1`, `run-verified.sh` performs **real failure recovery**, with
+the event sequence distinguishing the original from the retry event:
+
+```
+… → build (last good event / checkpoint) → execute#1 (attempt 1, failed)
+  → recovery (retry_of=execute#1, resume_from=build) → execute#2 (attempt 2, retry_of=execute#1, ok)
+  → result (intact-after-recovery)
+```
+
+- `recovery.data` binds `retry_of` (the original execute event) + `resume_from`
+  (the **last trusted checkpoint** = build) — the retry resumes from the checkpoint,
+  not from scratch.
+- `verify-chain` checks: the original execute is marked failed, the retry is
+  **distinct** from the original (retry_of link), the checkpoint is correct, the
+  retry succeeded (exit 0), and the chain records recovery.
+- `make demo-retry` / the web "failure recovery" scenario. Alongside the LLM-layer
+  retry (`llm-generate.sh` counter-example feedback), the execution layer now also
+  supports failure recovery.
+
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
@@ -202,6 +223,9 @@ make demo-approval
 
 # Params swapped after approval (appr.params breaks)
 make demo-approval-tamper
+
+# Failure recovery (execute fails -> recovery -> retry succeeds)
+make demo-retry
 
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm

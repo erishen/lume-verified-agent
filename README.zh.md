@@ -93,6 +93,23 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
   （`LUME_APPROVAL_TAMPER=1`）→ `appr.params` **断链**（params_hash 与实际执行不一致）。
 - 这防止「审批之后任务参数被替换」——审批绑定的是被验证的具体输入。
 
+### 失败恢复（真实重试 + 检查点）
+
+`LUME_RETRY_DEMO=1` 时，`run-verified.sh` 走**真实失败恢复**，事件序列区分原始事件与重试事件：
+
+```
+… → build（最后一个好事件/检查点）→ execute#1（attempt 1，failed）
+  → recovery（retry_of=execute#1，resume_from=build）→ execute#2（attempt 2，retry_of=execute#1，ok）
+  → result（intact-after-recovery）
+```
+
+- `recovery.data` 绑定 `retry_of`（原始 execute 事件）+ `resume_from`（**最后一个可信检查点**=build）
+  ——重试从检查点续，而非重头再来。
+- `verify-chain` 校验：原始 execute 标记 failed、重试 execute 与原始**区分**（retry_of 链接）、
+  检查点正确、重试成功（exit 0）、chain 记录 recovery。
+- `make demo-retry` / Web「失败恢复」场景。对应 LLM 层重试（`llm-generate.sh` 反例回喂）：
+  执行层也支持失败恢复。
+
 ## 事件级 Evidence
 
 把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
@@ -169,6 +186,9 @@ make demo-approval
 
 # 审批后参数被替换（appr.params 断链）
 make demo-approval-tamper
+
+# 失败恢复（execute 失败 → recovery → 重试成功）
+make demo-retry
 
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm

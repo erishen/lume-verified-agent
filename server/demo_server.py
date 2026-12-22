@@ -128,6 +128,8 @@ def run_pipeline(state):
     if state.seed == "approval-tamper":
         env["LUME_APPROVAL_REQUIRED"] = "1"   # HITL：审批后参数被替换 → appr.params 断链
         env["LUME_APPROVAL_TAMPER"] = "1"
+    if state.seed == "retry":
+        env["LUME_RETRY_DEMO"] = "1"   # 失败恢复：execute 第一次失败 → recovery → 重试成功
     cmd = [AGENT_RUN]
     if state.use_llm:
         cmd.append("--llm")
@@ -277,6 +279,8 @@ SEEDS = {
                  "desc": "approval 事件绑定 run_id+event_id+input_hash，防审批后参数替换（LUME_APPROVAL_REQUIRED=1）"},
     "approval-tamper": {"label": "审批后替换（防替换断链）", "path": os.path.join(HERE, "programs", "analyze.lume"),
                         "desc": "审批后任务参数被替换 → appr.params 断链（LUME_APPROVAL_REQUIRED=1 + LUME_APPROVAL_TAMPER=1）"},
+    "retry": {"label": "失败恢复（重试 + 检查点）", "path": os.path.join(HERE, "programs", "analyze.lume"),
+              "desc": "execute 第一次失败 → recovery 事件（retry_of + resume_from 检查点）→ 重试成功（LUME_RETRY_DEMO=1）"},
 }
 
 TASKS = {
@@ -290,6 +294,7 @@ TASKS = {
         {"id": "unauthorized", "label": SEEDS["unauthorized"]["label"], "desc": SEEDS["unauthorized"]["desc"]},
         {"id": "approval", "label": SEEDS["approval"]["label"], "desc": SEEDS["approval"]["desc"]},
         {"id": "approval-tamper", "label": SEEDS["approval-tamper"]["label"], "desc": SEEDS["approval-tamper"]["desc"]},
+        {"id": "retry", "label": SEEDS["retry"]["label"], "desc": SEEDS["retry"]["desc"]},
     ],
     "presets": [
         {"label": "描述统计 + 按类别聚合",

@@ -210,3 +210,26 @@ jobs:
             echo "::error::swapped approval should have broken the chain"; exit 1
           fi
           grep -q "appr.params" /tmp/appr-tamper.log && echo "OK: chain broke at appr.params (params swapped after approval)"
+
+      - name: Failure recovery (execute fails -> recovery -> retry succeeds)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          LUME_RETRY_DEMO=1 bash scripts/agent-run.sh >/tmp/retry-run.log 2>&1 || { echo "::error::retry agent run failed"; cat /tmp/retry-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 - "$EV" <<'PY'
+          import json, sys
+          e = json.load(open(sys.argv[1]))
+          execs = [ev for ev in e["events"] if ev["type"] == "execute"]
+          recs = [ev for ev in e["events"] if ev["type"] == "recovery"]
+          assert len(recs) == 1, "missing recovery event"
+          assert len(execs) == 2, "expected original + retry execute events"
+          assert execs[0]["output"]["status"] == "failed", "original execute must be failed"
+          assert execs[1]["output"]["status"] == "ok", "retry execute must succeed"
+          assert execs[1]["output"]["retry_of"] == execs[0]["event_id"], "retry not linked to original"
+          assert recs[0]["data"]["retry_of"] == execs[0]["event_id"], "recovery names wrong original"
+          build = [ev for ev in e["events"] if ev["type"] == "build"][0]
+          assert recs[0]["data"]["resume_from"] == build["event_id"], "recovery must resume from build checkpoint"
+          assert e["chain"]["recovery"]["recovered"] is True, "chain must record recovery"
+          print("OK: failure recovery verified (original failed -> checkpoint -> retry succeeded)")
+          PY
+          grep -q "ok   recovery" /tmp/retry-run.log && echo "OK: verify-chain validated the recovery"

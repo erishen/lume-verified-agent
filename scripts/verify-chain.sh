@@ -116,6 +116,26 @@ if apps:
     chk(ad.get("approved_by") and ad.get("decision") == "approve", "appr.decision",
         "approved_by=%s decision=%s" % (ad.get("approved_by"), ad.get("decision")))
     print("  ok   approval           bound run_id+event_id+input_hash (params cannot be swapped after approval)")
+# 真实失败恢复：校验 recovery 事件区分原始/重试事件 + 检查点 + 恢复成功
+recs = [ev for ev in evs if ev.get("type") == "recovery"]
+if recs:
+    rec = recs[0]; rd = rec.get("data", {})
+    execs = [ev for ev in evs if ev.get("type") == "execute"]
+    failed = [ev for ev in execs if ev.get("output", {}).get("status") == "failed"]
+    retried = [ev for ev in execs if ev.get("output", {}).get("status") == "ok" and ev.get("output", {}).get("retry_of")]
+    build_evs = [ev for ev in evs if ev.get("type") == "build"]
+    chk(len(failed) >= 1, "recov.original", "original execute event is marked failed (attempt 1)")
+    chk(len(retried) >= 1, "recov.retry", "retry execute event exists (distinct from the original)")
+    chk(retried[0].get("output", {}).get("retry_of") == failed[0].get("event_id"), "recov.link",
+        "retry event points back to the original execute event (retry_of)")
+    chk(rd.get("retry_of") == failed[0].get("event_id"), "recov.retry_of", "recovery names the original event")
+    chk(build_evs and rd.get("resume_from") == build_evs[0].get("event_id"), "recov.checkpoint",
+        "recovery resumes from the last good event (build checkpoint)")
+    chk(retried[0].get("output", {}).get("exit") == 0, "recov.success",
+        "retry succeeded (exit 0) — recovered after transient failure")
+    chk(e.get("chain", {}).get("recovery", {}).get("recovered") is True, "recov.chain",
+        "chain records recovery (attempts=%s)" % e.get("chain", {}).get("recovery", {}).get("attempts"))
+    print("  ok   recovery           original execute failed -> retry succeeded (resume from checkpoint %s)" % rd.get("resume_from"))
 # 演进点②扩展：事件 DAG 视图结构校验（若存在）。
 # 校验：parent 引用存在、唯一根、唯一 result 汇聚、合成节点带 synthetic 标记。
 dag = e.get("dag")

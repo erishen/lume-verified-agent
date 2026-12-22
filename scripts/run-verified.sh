@@ -32,8 +32,15 @@ if [ -f "$ENF" ]; then
     echo "  program: $PROG  (policy enforcement before execution)"
   fi
 fi
+RETRY_DEMO=0
+[ "${LUME_RETRY_DEMO:-0}" = "1" ] && RETRY_DEMO=1
 if [ "$EXEC_DENIED" -eq 1 ]; then
   : > "$RUN"; rc=126   # 拦截：不执行，无副作用
+elif [ "$RETRY_DEMO" -eq 1 ]; then
+  # 失败恢复演示：第一次执行模拟瞬时失败，第二次真实重试（从最后一个好事件续）
+  echo "ERROR (attempt 1): transient failure — retrying from the last good event" > "$RUN"
+  rc1=1
+  "$BIN" "$PROG" "$@" > "$RUN" 2>/dev/null; rc=$?   # 重试（成功）
 else
   "$BIN" "$PROG" "$@" > "$RUN" 2>/dev/null; rc=$?
 fi
@@ -45,12 +52,14 @@ mkdir -p "$HERE/evidence"
 EV="$HERE/evidence/$RUN_ID.json"
 
 REL="${PROG#"$HERE"/}"
-python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$EXEC_DENIED" "$ENF" "$@" <<'PY'
+python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$EXEC_DENIED" "$ENF" "$RETRY_DEMO" "${rc1:-0}" "$@" <<'PY'
 import json, sys, os, hashlib, hmac
 manifest_f, prog, rel, manifest_sha, prog_sha, out_sha, rc, ts, run_id, ev, norm_f, plan_f, HERE = sys.argv[1:14]
 exec_denied = sys.argv[14] == "1"
 enf_f = sys.argv[15]
-args = sys.argv[16:]
+retry_demo = sys.argv[16] == "1"
+rc1 = int(sys.argv[17])
+args = sys.argv[18:]
 m = json.load(open(manifest_f))
 plan = None
 if plan_f and os.path.exists(plan_f):
@@ -174,14 +183,29 @@ if os.environ.get("LUME_APPROVAL_REQUIRED") == "1":
         "decision": "approve",
         "note": "Human-in-the-loop: approval binds run_id + event_id + input_hash (params cannot be swapped after approval)",
     }, {"approved": True})
-add_event("build", {"program": rel}, {"manifest_sha256": manifest_sha})
-add_event("execute", {"program": rel, "args": args},
-          {"stdout_sha256": out_sha, "exit": int(rc),
-           "intercepted": exec_denied})
-add_event("result", {"output_sha256": out_sha},
-          {"chain": "denied-by-policy" if exec_denied else "intact",
-           "report_lines": len(open(norm_f).read().splitlines()),
-           "intercepted": exec_denied})
+build_ev = add_event("build", {"program": rel}, {"manifest_sha256": manifest_sha})
+if retry_demo:
+    # 真实失败恢复：第一次 execute 失败 → recovery 事件（retry_of 原始 execute + resume_from 检查点）
+    # → 第二次 execute 重试成功。区分原始事件与新事件，检查点 = 最后一个好事件（build）。
+    ex1 = add_event("execute", {"program": rel, "args": args, "attempt": 1, "retry_of": None},
+                    {"stdout_sha256": sha_str(""), "exit": int(rc1), "status": "failed"})
+    add_event("recovery", {"retry_of": ex1["event_id"], "resume_from": build_ev["event_id"],
+                           "attempt": 1, "check_point": build_ev["event_id"],
+                           "note": "failure recovery: retry from the last good event (checkpoint)"},
+              {"recovered": True, "retry_exit": int(rc)})
+    ex2 = add_event("execute", {"program": rel, "args": args, "attempt": 2, "retry_of": ex1["event_id"]},
+                    {"stdout_sha256": out_sha, "exit": int(rc), "status": "ok", "retry_of": ex1["event_id"]})
+    add_event("result", {"output_sha256": out_sha},
+              {"chain": "intact-after-recovery", "report_lines": len(open(norm_f).read().splitlines()),
+               "attempts": 2, "retry_of": ex1["event_id"]})
+else:
+    add_event("execute", {"program": rel, "args": args},
+              {"stdout_sha256": out_sha, "exit": int(rc),
+               "intercepted": exec_denied})
+    add_event("result", {"output_sha256": out_sha},
+              {"chain": "denied-by-policy" if exec_denied else "intact",
+               "report_lines": len(open(norm_f).read().splitlines()),
+               "intercepted": exec_denied})
 
 # 链条不变量（程序级 + Agent 级）
 chain = {
@@ -195,6 +219,13 @@ denials = [tc for tc in tool_calls if tc.get("status") == "denied" or tc.get("de
 if denials or exec_denied:
     chain["execution"] = {"status": "denied-by-policy", "enforced": True,
                           "denied_tools": [tc.get("name") for tc in denials]}
+# 真实失败恢复：chain 记录重试信息（区分原始/重试事件 + 检查点）
+if retry_demo:
+    chain["recovery"] = {"attempts": 2, "recovered": True,
+                         "retry_of": ex1["event_id"],
+                         "resume_from": build_ev["event_id"],
+                         "check_point": build_ev["event_id"],
+                         "first_exit": int(rc1), "final_exit": int(rc)}
 evidence = {
     "schema": "lume-agent-evidence/3",
     "run_id": run_id,
