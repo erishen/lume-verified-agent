@@ -335,6 +335,7 @@ lume-verified-agent/
 │   ├── run-verified.sh     # ④ host run + Agent-level evidence
 │   └── verify-chain.sh     # ⑤ recompute hashes / tamper detection
 ├── docs/ARCHITECTURE.md    # data-flow diagram + chain invariant + honest scope
+├── docs/design-p2.md       # P2 design: cross-language Verification Adapter + Execution Attestation (design, not impl)
 ├── server/
 │   ├── demo_server.py      # interactive web backend (/api/run, /api/evidence, /api/tasks)
 │   └── index.html          # frontend: task input + 7-stage live pipeline + evidence viewer

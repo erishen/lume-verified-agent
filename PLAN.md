@@ -152,9 +152,16 @@ agent.chain =
 - **D. 内容完整性 vs 来源可信性 vs 授权有效性 vs 执行环境证明**：当前 chain 是
   **tamper-evident**（sha256 重算，非签名）；`LUME_EVIDENCE_KEY` 时加 HMAC（来源认证，
   强度取决于 key 管理）。密钥与 runtime 同环境时不能防密钥窃取/环境攻破——需
-  Execution Attestation（如 TEE / 远端证明）才升级。
+  Execution Attestation（如 TEE / 远端证明）才升级。**设计见 `docs/design-p2.md` §3**
+  （L0 tamper-evident → L1 HMAC → L2 attested：Signing Oracle / TEE quote）。
 - **E. 跨语言**：链条不变量与 `/evidence` 范式**与语言无关**；跨 Python/TS/Rust 或
   Claude Code/Codex 需各自实现验证 gate + 执行环境 + 证据采集适配器（非直接复用 Lume 验证）。
+  **设计见 `docs/design-p2.md` §2**（契约先行：`contracts/evidence.schema.json` +
+  `chain-invariants.md`，各语言 adapter 产出契约一致 evidence，`verify-chain` 语言无关重算）。
+
+> **P2 设计文档**：`docs/design-p2.md` 已产出——跨语言 Verification Adapter（契约先行 +
+> 各语言适配器）+ Execution Attestation（L0→L1→L2 强度分层：Signing Oracle / TEE quote）。
+> 均为**设计**（不改变行为），实现需另行决策（见 `docs/design-p2.md` §6）。
 
 > 定位：**Reference Implementation / Verifiable Agent Execution Architecture**，
 > 非生产级平台。不宣称「业务正确性证明」或「形式化验证」。

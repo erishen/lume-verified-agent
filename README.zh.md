@@ -282,6 +282,7 @@ lume-verified-agent/
 │   ├── run-verified.sh     # ④ 宿主运行 + Agent 级证据
 │   └── verify-chain.sh     # ⑤ 重算哈希验链 / 篡改检测
 ├── docs/ARCHITECTURE.md    # 数据流图 + 链条不变量 + 诚实口径
+├── docs/design-p2.md       # P2 设计：跨语言 Verification Adapter + Execution Attestation（设计，非实现）
 ├── server/
 │   ├── demo_server.py      # 可交互 Web 后端（/api/run、/api/evidence、/api/tasks）
 │   └── index.html          # 前端：任务输入 + 7 阶段实时流水线 + Evidence 查看
