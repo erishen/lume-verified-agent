@@ -1,6 +1,7 @@
 # lume-verified-agent — Verified Agent demo pipeline.
 #   make demo            # end-to-end (scripted replay): planning -> gate -> build -> run -> evidence -> verify-chain
 #   make demo-llm        # end-to-end (REAL LLM): generate -> gate -> build -> run -> evidence -> verify-chain
+#   make demo-dag        # multi-agent DAG event view (LUME_EVENT_DAG=1)
 #   make demo-reject     # must-reject path (counter-example fed back)
 #   make demo-tamper     # chain-break detection
 SHELL := /bin/bash
@@ -8,7 +9,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -36,6 +37,9 @@ demo-verify-chain:
 
 demo-llm:
 	@bash $(S)/agent-run.sh --llm
+
+demo-dag:
+	@LUME_EVENT_DAG=1 bash $(S)/agent-run.sh
 
 web:
 	@python3 $(HERE)server/demo_server.py --port $(if $(PORT),$(PORT),8787)

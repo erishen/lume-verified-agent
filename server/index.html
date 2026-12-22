@@ -105,7 +105,8 @@
   <div class="card hidden" id="evCard">
     <h2>④ Evidence（agent 维度 + 事件级）</h2>
     <div class="hint" style="margin-bottom:10px" id="evMeta"></div>
-    <div class="hint" style="margin:0 0 6px;font-weight:600;color:var(--text)">事件级 Evidence（events 链）</div>
+    <div class="hint" style="margin:0 0 6px;font-weight:600;color:var(--text)">事件级 Evidence（events 链 / 多 Agent DAG）</div>
+    <div id="dagLegend" class="hint" style="margin:0 0 8px"></div>
     <div id="eventsTimeline"></div>
     <div class="hint" style="margin:14px 0 6px;font-weight:600;color:var(--text)">完整 Evidence JSON</div>
     <pre class="json" id="ev"></pre>
@@ -188,19 +189,22 @@ async function showEvidence(snap){
     const pl = (ev.agent && ev.agent.planning) || [];
     document.getElementById("evMeta").textContent =
       `run_id=${ev.run_id} · task=${ev.agent && ev.agent.task} · model=${ev.agent && ev.agent.model} · planning=${pl.length} 步 · tool_calls=${tc.length} 个 · events=${(ev.events||[]).length} 个 · exit=${ev.output && ev.output.exit}`;
-    renderEvents(ev.events || []);
+    renderEvents(ev.events || [], ev.dag);
   } else {
     card.classList.remove("hidden");
     document.getElementById("ev").textContent = "(evidence not ready)";
     document.getElementById("evMeta").textContent = "";
     document.getElementById("eventsTimeline").innerHTML = "";
+    document.getElementById("dagLegend").innerHTML = "";
   }
   card.scrollIntoView({behavior:"smooth", block:"nearest"});
 }
 
-function renderEvents(events){
+function renderEvents(events, dag){
   const box = document.getElementById("eventsTimeline");
-  box.innerHTML = "";
+  const legend = document.getElementById("dagLegend");
+  box.innerHTML = ""; legend.innerHTML = "";
+  if (dag && dag.nodes && dag.nodes.length){ renderDag(box, legend, dag); return; }
   if (!events.length){ box.innerHTML = '<div class="hint">(no events)</div>'; return; }
   const short = h => (h ? h.slice(0,12) + "…" : "—");
   for (const e of events){
@@ -213,6 +217,96 @@ function renderEvents(events){
       `<div class="esig">${e.signature ? "✓ signed" : "· no sig"}</div>`;
     box.appendChild(d);
   }
+}
+
+// 多分支 DAG 可视化（SVG 分层布局）：多 Agent 协作 + 人工审批 + 失败恢复。
+// level = 最长路径深度（根=0）；同一 level 节点纵排；边为贝塞尔曲线。
+const DAG_COLORS = { "lume-agent-001":"#3b82f6", "lume-agent-002":"#10b981", "human-reviewer":"#8b5cf6" };
+const DAG_SVGNS = "http://www.w3.org/2000/svg";
+function renderDag(box, legend, dag){
+  const nodes = dag.nodes || [];
+  const idx = {}; nodes.forEach((n,i)=>{ idx[n.id]=i; });
+  // level：最长路径深度
+  const level = {}; const memo = {};
+  function lv(i){
+    if (memo[i] !== undefined) return memo[i];
+    const n = nodes[i]; const ps = (n.parent_ids||[]);
+    if (!ps.length){ memo[i]=0; return 0; }
+    let m = 0;
+    for (const p of ps) if (idx[p]!==undefined) m = Math.max(m, lv(idx[p])+1);
+    memo[i]=m; return m;
+  }
+  nodes.forEach((_,i)=> level[nodes[i].id]=lv(i));
+  const maxLv = Math.max(...nodes.map(n=>level[n.id]));
+  const colW=196, rowH=62, nw=158, nh=40, pad=18;
+  const colY = {}; // level -> count so far
+  const pos = {};
+  for (let l=0; l<=maxLv; l++) colY[l]=0;
+  for (const n of nodes){
+    const l = level[n.id];
+    pos[n.id] = { x: pad + l*colW, y: pad + colY[l]*rowH };
+    colY[l]++;
+  }
+  const W = pad*2 + (maxLv+1)*colW;
+  const H = pad*2 + Math.max(...Object.values(colY))*rowH;
+  const svg = document.createElementNS(DAG_SVGNS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("width", "100%");
+  svg.setAttribute("style", "max-width:100%;height:auto;background:#0b0d12;border:1px solid var(--line);border-radius:10px;");
+  const svgNS = (t,a)=>{ const e=document.createElementNS(DAG_SVGNS,t); for(const k in a) e.setAttribute(k,a[k]); return e; };
+  // 边（先画，置于节点之下）
+  for (const n of nodes){
+    const c = pos[n.id];
+    for (const p of (n.parent_ids||[])){
+      if (!pos[p]) continue;
+      const s = pos[p];
+      const x1=s.x+nw, y1=s.y+nh/2, x2=c.x, y2=c.y+nh/2;
+      const mx=(x1+x2)/2;
+      const col = DAG_COLORS[nodes[idx[p]].agent] || "#64748b";
+      svg.appendChild(svgNS("path", { d:`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
+        fill:"none", stroke:col, "stroke-width":1.6, "stroke-opacity":0.75,
+        "marker-end":"url(#dagArrow)" }));
+    }
+  }
+  // 箭头 marker
+  svg.appendChild(svgNS("defs", {}));
+  const defs = svg.querySelector("defs");
+  defs.appendChild(svgNS("marker", { id:"dagArrow", viewBox:"0 0 8 8", refX:7, refY:4, markerWidth:7, markerHeight:7, orient:"auto" }));
+  defs.lastChild.appendChild(svgNS("path", { d:"M0 0 L8 4 L0 8 z", fill:"#64748b" }));
+  // 节点
+  for (const n of nodes){
+    const c = pos[n.id];
+    const col = DAG_COLORS[n.agent] || "#64748b";
+    const g = svgNS("g", {});
+    const isSyn = n.synthetic;
+    g.appendChild(svgNS("rect", { x:c.x, y:c.y, width:nw, height:nh, rx:8,
+      fill:"rgba(11,13,18,0.92)", stroke:col, "stroke-width":1.5,
+      "stroke-dasharray": isSyn ? "5 3" : "none" }));
+    g.appendChild(svgNS("rect", { x:c.x, y:c.y, width:nw, height:nh, rx:8, fill:col, "fill-opacity":0.10 }));
+    g.appendChild(svgNS("text", { x:c.x+10, y:c.y+16, fill:"#e5e7eb", "font-size":12, "font-weight":600 }));
+    g.lastChild.textContent = n.type;
+    g.appendChild(svgNS("text", { x:c.x+10, y:c.y+32, fill:"#94a3b8", "font-size":10 }));
+    g.lastChild.textContent = (n.agent || "").replace("lume-agent-","agent ") + (isSyn ? " · synthetic" : " · real");
+    // 徽章：approval / recovery / merged
+    let badge = "";
+    if (n.type === "approval") badge = "✓ 审批";
+    else if (n.type === "recovery") badge = "🔄 恢复";
+    else if (n.merged) badge = "⇥ 汇聚";
+    if (badge){
+      g.appendChild(svgNS("text", { x:c.x+nw-8, y:c.y+16, fill:col, "font-size":10, "text-anchor":"end", "font-weight":600 }));
+      g.lastChild.textContent = badge;
+    }
+    svg.appendChild(g);
+  }
+  box.appendChild(svg);
+  // 图例
+  legend.innerHTML =
+    `<span style="color:#94a3b8">多 Agent DAG 演示：</span>` +
+    `<span style="color:${DAG_COLORS["lume-agent-001"]}">■ agent 001</span> · ` +
+    `<span style="color:${DAG_COLORS["lume-agent-002"]}">■ agent 002</span> · ` +
+    `<span style="color:${DAG_COLORS["human-reviewer"]}">■ 人工审批</span> · ` +
+    `<span style="color:#94a3b8">虚线 = 合成节点（synthetic）</span> · ` +
+    `<span style="color:#94a3b8">${dag.note || ""}</span>`;
 }
 
 async function init(){

@@ -72,6 +72,16 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
 - 由此支持：**长时运行**（追加事件）、**多 Agent 协作**（parent_event_id DAG）、
   **失败恢复**（事件推进到失败点，重试从最后好事件续）、**人工审批**（在 DAG 中插入审批事件）。
 
+### 事件 DAG 视图（多 Agent 协作 + 人工审批 + 失败恢复）
+
+设 `LUME_EVENT_DAG=1`，`run-verified.sh` 额外生成 `evidence.dag`——把线性 `events[]`
+升级为**多分支 DAG 的可视化**（合成节点带 `synthetic:true`，锚定到真实事件链，不改变
+`events[]` 本身）：**第二 Agent 并行复核**分支（从根 `planning` 分出）、**人工审批**
+（`approval` 插在 `verify→build` 之间）、**失败恢复**（`recovery` 插在 `execute→result`
+之间，回退到最后一个好事件并重试）、**汇聚**（`result` 多 parent 合并）。`verify-chain`
+校验 DAG 结构（node 唯一 / parent 引用存在 / 唯一根 / 唯一汇聚 / 合成标记）。Web 演示
+场景「多 Agent DAG」用 SVG 渲染此视图。
+
 > **参考实现 / demo，非生产。** 不是业务正确性证明，也不是形式化验证——它表达的是
 > **在 AI Agent 生成代码之后，如何建立可信的执行与交付体系**（文章第四阶段「Verified Agent」）。
 
@@ -118,12 +128,15 @@ make web
 `make web` 起一个零依赖 Web 服务（Python stdlib），让**用户输入一个数据分析任务**，
 在浏览器里**实时观察 Agent 全链路**推进，最后**查看 Evidence（agent 维度）**：
 
-- **输入**：预置任务下拉 + 自由文本，场景选择（must-pass / must-reject），LLM 开关（可选）。
+- **输入**：预置任务下拉 + 自由文本，场景选择（must-pass / must-reject / 多 Agent DAG），LLM 开关（可选）。
 - **实时**：7 阶段流水线（planning → tool_calls → codegen → verify → build → execute → evidence）
   逐个点亮；日志实时滚动；链判定横幅（`CHAIN INTACT` / `CHAIN BROKEN`）。
 - **Evidence**：结束后展示完整证据 JSON（task / model / planning / tool_calls / chain），
   并渲染**事件级时间线**（planning → tool_call → codegen → verify → build → execute → result，
   每个事件含 event_id / parent 链接 / input_hash / output_hash / 签名标记）。
+- **多 Agent DAG**：选「多 Agent DAG」场景，用 **SVG 分层 DAG** 渲染 `evidence.dag`——
+  第二 Agent 并行复核分支 + 人工审批（verify→build）+ 失败恢复（execute→retry）+ result 汇聚，
+  合成节点虚线 + 徽章（✓ 审批 / 🔄 恢复 / ⇥ 汇聚），图例按 agent 着色。
 - **must-reject**：选「验证拒绝」场景，`verify` 标红，日志给出 counter-example（语义悬空诊断）——
   直观展示「机器拒 + 反例回喂」。
 

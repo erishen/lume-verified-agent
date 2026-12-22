@@ -131,3 +131,29 @@ jobs:
           PY
           grep -q "llm attempt 1/3" /tmp/llm-run.log && echo "OK: llm-generate ran"
           ls build/llm-generated.lume >/dev/null && echo "OK: llm artifact exists"
+
+      - name: Multi-agent DAG event view (LUME_EVENT_DAG=1)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          LUME_EVENT_DAG=1 bash scripts/agent-run.sh >/tmp/dag-run.log 2>&1 || { echo "::error::dag agent run failed"; cat /tmp/dag-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 - "$EV" <<'PY'
+          import json, sys
+          e = json.load(open(sys.argv[1]))
+          d = e.get("dag")
+          assert d, "missing dag view"
+          assert d.get("synthetic") is True, "dag not marked synthetic"
+          assert d.get("anchored_to") == e["run_id"], "dag not anchored to run"
+          ids = [n["id"] for n in d["nodes"]]
+          assert len(ids) == len(set(ids)), "dag node ids not unique"
+          assert all(n["id"] in ids for n in d["nodes"] for p in n.get("parent_ids", [])), "dangling dag parent"
+          roots = [n for n in d["nodes"] if not n.get("parent_ids")]
+          assert len(roots) == 1 and roots[0]["type"] == "planning", "dag root wrong"
+          sinks = [n for n in d["nodes"] if n["type"] == "result"]
+          assert len(sinks) == 1 and sinks[0].get("merged"), "dag result sink wrong"
+          assert any(n["type"] == "approval" for n in d["nodes"]), "missing approval node"
+          assert any(n["type"] == "recovery" for n in d["nodes"]), "missing recovery node"
+          assert any(n["agent"] == "lume-agent-002" for n in d["nodes"]), "missing second-agent branch"
+          print("OK: multi-agent DAG event view verified (nodes=%d)" % len(d["nodes"]))
+          PY
+          grep -q "ok   dag" /tmp/dag-run.log && echo "OK: verify-chain validated the dag view"

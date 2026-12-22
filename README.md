@@ -84,6 +84,19 @@ build | execute | result) · input_hash · output_hash · timestamp · signature
   advances to the failure point, so a retry resumes from the last good event),
   and **manual approval** (insert an approval event in the DAG).
 
+### Event DAG view (multi-agent + approval + failure recovery)
+
+With `LUME_EVENT_DAG=1`, `run-verified.sh` additionally emits `evidence.dag` —
+it turns the linear `events[]` into a **multi-branch DAG visualization**
+(synthetic nodes carry `synthetic:true`, anchored to the real event chain without
+changing `events[]` itself): a **second-agent parallel review** branch (forked
+from the root `planning`), **manual approval** (`approval` inserted between
+`verify→build`), **failure recovery** (`recovery` between `execute→result`, back
+to the last good event then retry), and **merging** (`result` with multiple
+parents). `verify-chain` validates the DAG structure (node uniqueness / parent
+references / single root / single sink / synthetic markers). The web demo's
+"multi-agent DAG" scenario renders this view with SVG.
+
 > **Reference implementation / demo, not production.** It is not a proof of
 > business correctness and it is not formal verification — what it expresses is
 > **how to build a trustworthy execution-and-delivery system for AI-Agent-generated
@@ -140,8 +153,8 @@ make web
 data-analysis task**, **watch the Agent's full chain progress in real time**, and finally
 **view the Evidence (agent dimension)**:
 
-- **Input**: preset-task dropdown + free text, scenario select (must-pass / must-reject),
-  optional LLM toggle.
+- **Input**: preset-task dropdown + free text, scenario select (must-pass / must-reject /
+  multi-agent DAG), optional LLM toggle.
 - **Live**: the 7-stage pipeline (planning → tool_calls → codegen → verify → build → execute →
   evidence) lights up stage by stage; the log scrolls in real time; a chain banner shows
   `CHAIN INTACT` / `CHAIN BROKEN`.
@@ -149,6 +162,10 @@ data-analysis task**, **watch the Agent's full chain progress in real time**, an
   when done, plus an **event timeline** (planning → tool_call → codegen → verify → build →
   execute → result, each event with event_id / parent link / input_hash / output_hash /
   signature badge).
+- **Multi-agent DAG**: choose the "multi-agent DAG" scenario — `evidence.dag` is rendered as an
+  **SVG layered DAG** (second-agent parallel review branch + manual approval verify→build +
+  failure recovery execute→retry + result merge; synthetic nodes dashed, badges ✓ approval /
+  🔄 recovery / ⇥ merge; legend colored per agent).
 - **must-reject**: choose the "verification rejected" scenario — `verify` turns red and the log
   carries the counter-example (dangling-semantic diagnostic) — a direct look at "machine rejects,
   counter-example feeds back."

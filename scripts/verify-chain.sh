@@ -83,6 +83,31 @@ for ev in evs:
         "output_hash %s" % ("ok" if ev.get("output_hash") == ev_hash(ev.get("output")) else "MISMATCH"))
 chk(seq_ok and len(seen) == len(evs), "events.unique", "event_id unique & sequence monotonic")
 chk(parent_ok, "events.parent", "parent_event_id forms a chain (root null -> ... -> result)")
+# 演进点②扩展：事件 DAG 视图结构校验（若存在）。
+# 校验：parent 引用存在、唯一根、唯一 result 汇聚、合成节点带 synthetic 标记。
+dag = e.get("dag")
+if dag:
+    dn = dag.get("nodes", [])
+    ids = [n.get("id") for n in dn]
+    chk(len(ids) == len(set(ids)), "dag.unique", "dag node ids unique")
+    chk(all(n.get("id") in ids for n in dn for p in n.get("parent_ids", [])),
+        "dag.parents", "every dag parent_id references an existing node")
+    roots = [n for n in dn if not n.get("parent_ids")]
+    chk(len(roots) == 1 and roots[0].get("type") == "planning", "dag.root",
+        "exactly one root (planning): %s" % (roots[0].get("id") if roots else "none"))
+    sinks = [n for n in dn if n.get("type") == "result"]
+    chk(len(sinks) == 1 and sinks[0].get("merged"), "dag.result",
+        "exactly one result sink (merged): %s" % (sinks[0].get("id") if sinks else "none"))
+    chk(all(n.get("synthetic") is True for n in dn if n.get("synthetic")),
+        "dag.synthetic", "synthetic nodes carry synthetic:true")
+    chk(any(n.get("type") == "approval" for n in dn), "dag.approval",
+        "manual approval node present (verify -> build)")
+    chk(any(n.get("type") == "recovery" for n in dn), "dag.recovery",
+        "failure-recovery node present (execute -> retry)")
+    chk(any(n.get("agent") == "lume-agent-002" for n in dn), "dag.multiagent",
+        "second-agent branch present (parallel review)")
+    print("  ok   dag                 %d nodes (multi-agent + approval + recovery), anchored=%s" % (
+        len(dn), dag.get("anchored_to")))
 if os.environ.get("LUME_EVIDENCE_KEY"):
     for ev in evs:
         sig = ev.get("signature")

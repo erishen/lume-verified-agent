@@ -147,6 +147,62 @@ evidence = {
     "ran_at": int(ts),
 }
 
+# 演进点②扩展：事件 DAG 视图（LUME_EVENT_DAG=1）。
+# 线性 events[] 升级为多分支 DAG 的可视化：多 Agent 协作（并行分支）、
+# 人工审批（verify→build 之间插入 approval）、失败恢复（execute→result
+# 之间插入 recovery + 重试）。合成节点带 synthetic:true，锚定到真实事件链，
+# 不改变 events[] 本身——这是「结构演示」视图，供前端渲染 DAG。
+if os.environ.get("LUME_EVENT_DAG") == "1":
+    by_type = {}
+    for e in events:
+        by_type.setdefault(e["type"], []).append(e["event_id"])
+    def _eid(t):
+        return by_type.get(t, [None])[0]
+    plan = _eid("planning"); codegen = _eid("codegen"); verify = _eid("verify")
+    build = _eid("build"); execute = _eid("execute"); result = _eid("result")
+    tcs = by_type.get("tool_call", [])
+    agent_b_plan = "dag-agent-b-planning"; agent_b_verify = "dag-agent-b-verify"
+    approval = "dag-approval"; recovery = "dag-recovery"
+    nodes = [{"id": plan, "type": "planning", "agent": "lume-agent-001",
+              "parent_ids": [], "real": True}]
+    for i, tid in enumerate(tcs):
+        nodes.append({"id": tid, "type": "tool_call", "agent": "lume-agent-001",
+                      "parent_ids": [tcs[i - 1] if i else plan], "real": True})
+    nodes += [
+        {"id": codegen, "type": "codegen", "agent": "lume-agent-001",
+         "parent_ids": [tcs[-1] if tcs else plan], "real": True},
+        {"id": verify, "type": "verify", "agent": "lume-agent-001",
+         "parent_ids": [codegen], "real": True},
+        # 人工审批：插在 verify 与 build 之间
+        {"id": approval, "type": "approval", "agent": "human-reviewer",
+         "parent_ids": [verify], "synthetic": True, "approved": True,
+         "note": "人工审批通过：策略允许执行（在 DAG 的 verify→build 之间插入审批事件）"},
+        {"id": build, "type": "build", "agent": "lume-agent-001",
+         "parent_ids": [approval], "real": True},
+        {"id": execute, "type": "execute", "agent": "lume-agent-001",
+         "parent_ids": [build], "real": True},
+        # 失败恢复：execute 之后，回退到最后一个好事件并重试
+        {"id": recovery, "type": "recovery", "agent": "lume-agent-001",
+         "parent_ids": [execute], "synthetic": True, "failed": True,
+         "retry": 1, "recovered": True,
+         "note": "执行失败 → 回退到最后一个好事件 → 重试（sequence 推进到失败点，重试从最后好事件续）"},
+        # 第二 Agent 并行复核分支（从根 planning 分出）
+        {"id": agent_b_plan, "type": "planning", "agent": "lume-agent-002",
+         "parent_ids": [plan], "synthetic": True, "note": "第二 Agent 并行复核数据源"},
+        {"id": agent_b_verify, "type": "verify", "agent": "lume-agent-002",
+         "parent_ids": [agent_b_plan], "synthetic": True, "verdict": "pass",
+         "note": "独立复核通过（多 Agent 协作：parent DAG 可追溯父子）"},
+        # 汇聚：主链 result + 失败恢复 + 第二 Agent 复核
+        {"id": result, "type": "result", "agent": "lume-agent-001",
+         "parent_ids": [recovery, agent_b_verify], "real": True, "merged": True},
+    ]
+    evidence["dag"] = {
+        "synthetic": True,
+        "anchored_to": run_id,
+        "note": "多 Agent 协作 + 人工审批 + 失败恢复的结构演示（合成节点 synthetic:true，锚定到真实事件链）",
+        "nodes": nodes,
+    }
+
 # 可选签名（LUME_EVIDENCE_KEY）：对证据原文做 HMAC-SHA256 → 事件记录可校验来源
 key = os.environ.get("LUME_EVIDENCE_KEY")
 if key:

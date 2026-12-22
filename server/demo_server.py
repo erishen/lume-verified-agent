@@ -119,6 +119,8 @@ def run_pipeline(state):
     env = dict(os.environ)
     env["TASK"] = state.task
     env["PROG"] = state.prog
+    if state.seed == "dag":
+        env["LUME_EVENT_DAG"] = "1"   # 多 Agent DAG 演示（合成节点锚定真实链）
     cmd = [AGENT_RUN]
     if state.use_llm:
         cmd.append("--llm")
@@ -254,12 +256,14 @@ class Handler(BaseHTTPRequestHandler):
         pass  # 静默访问日志
 
 
-# 种子程序（must-pass / must-reject 两个验收场景）
+# 种子程序（must-pass / must-reject / multi-agent DAG 三个验收场景）
 SEEDS = {
     "analyze": {"label": "正常执行（must-pass）", "path": os.path.join(HERE, "programs", "analyze.lume"),
                 "desc": "三后端一致 + //@semantic 通过 → 全链 CHAIN INTACT"},
     "dangling": {"label": "验证拒绝（must-reject）", "path": os.path.join(HERE, "programs", "dangling-semantic.lume"),
                  "desc": "语义悬空 → gate 拒 + counter-example 回喂"},
+    "dag": {"label": "多 Agent DAG（协作 + 审批 + 恢复）", "path": os.path.join(HERE, "programs", "analyze.lume"),
+            "desc": "真实链上叠加多 Agent 协作 / 人工审批 / 失败恢复的事件 DAG 视图（LUME_EVENT_DAG=1）"},
 }
 
 TASKS = {
@@ -269,6 +273,7 @@ TASKS = {
     "scenarios": [
         {"id": "analyze", "label": SEEDS["analyze"]["label"], "desc": SEEDS["analyze"]["desc"]},
         {"id": "dangling", "label": SEEDS["dangling"]["label"], "desc": SEEDS["dangling"]["desc"]},
+        {"id": "dag", "label": SEEDS["dag"]["label"], "desc": SEEDS["dag"]["desc"]},
     ],
     "presets": [
         {"label": "描述统计 + 按类别聚合",
