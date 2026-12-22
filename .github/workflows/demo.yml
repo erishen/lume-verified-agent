@@ -1,9 +1,9 @@
 name: demo
 
 # Build lume-core (the gate + language), then run the Verified Agent demo
-# end-to-end: agent full chain, must-reject, and tamper detection. The LLM
-# generation step is NOT exercised here (it needs an OpenAI-compatible endpoint
-# + key); `make demo` runs the whole chain on the scripted replay with no LLM.
+# end-to-end: agent full chain, must-reject, tamper detection, and the real-LLM
+# path (exercised against a mock OpenAI-compatible endpoint — no real key).
+# `make demo` runs the whole chain on the scripted replay with no LLM.
 on:
   push:
     branches: [main]
@@ -86,3 +86,48 @@ jobs:
             echo "::error::tampered source should break the chain"; exit 1
           fi
           echo "OK: chain broke on the tampered source"
+
+      - name: Real-LLM path (mock OpenAI-compatible endpoint, no real key)
+        run: |
+          cat > /tmp/mock_llm.py <<'PY'
+          import json, http.server, socketserver
+          PROG = '''//@semantic rows_nonempty: count >= 1
+          let categories: string[] = ["Electronics", "Electronics", "Tools", "Tools", "Home"];
+          let units: int[] = [120, 80, 300, 150, 60];
+          let n = len(units);
+          let count = n;
+          let total = 0;
+          let i = 0;
+          while (i < n) { total = total + units[i]; i = i + 1; }
+          print("rows        = " + str(count));
+          print("total_units = " + str(total));
+          '''
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_POST(self):
+                  n = int(self.headers.get('Content-Length', 0)); self.rfile.read(n)
+                  body = json.dumps({"choices":[{"message":{"content":"```lume\n"+PROG+"\n```"}}]}).encode()
+                  self.send_response(200); self.send_header('Content-Type','application/json')
+                  self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+              def log_message(self, *a): pass
+          with socketserver.TCPServer(("127.0.0.1", 8999), H) as s:
+              s.serve_forever()
+          PY
+          python3 /tmp/mock_llm.py & MOCK=$!
+          sleep 1
+          export LLM_API_KEY="ci-mock-key" LLM_BASE_URL="http://127.0.0.1:8999/v1" LLM_MODEL="ci-mock-model"
+          make clean >/dev/null 2>&1 || true
+          bash scripts/agent-run.sh --llm >/tmp/llm-run.log 2>&1 || { echo "::error::llm agent run failed"; cat /tmp/llm-run.log; exit 1; }
+          kill $MOCK 2>/dev/null || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 - "$EV" <<'PY'
+          import json, sys
+          e = json.load(open(sys.argv[1]))
+          assert e["agent"]["model"] == "ci-mock-model", "model not reflected: %r" % e["agent"]["model"]
+          assert e["program"]["path"] == "build/llm-generated.lume", "program.path not the LLM artifact"
+          assert len(e.get("events", [])) >= 7, "missing events on LLM path"
+          assert e["chain"]["gate_verdict"] == "pass", "gate not passed on LLM path"
+          print("OK: real-LLM path verified (model=%s, program=%s, events=%d)" % (
+              e["agent"]["model"], e["program"]["path"], len(e["events"])))
+          PY
+          grep -q "llm attempt 1/3" /tmp/llm-run.log && echo "OK: llm-generate ran"
+          ls build/llm-generated.lume >/dev/null && echo "OK: llm artifact exists"

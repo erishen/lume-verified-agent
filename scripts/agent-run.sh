@@ -11,14 +11,21 @@ PROG="${PROG:-$HERE/programs/analyze.lume}"   # 可切换种子程序（must-pas
 LLM=0
 [ "${1:-}" = "--llm" ] && LLM=1
 TASK="${TASK:-data-analysis}"   # 交互演示用：用户输入的任务描述流入 planning/evidence
+# codegen 目标：LLM 模式生成到 build/llm-generated.lume；脚本回放用种子程序
+CODEGEN="$PROG"
+MODEL="scripted-replay"
+if [ "$LLM" -eq 1 ]; then
+  CODEGEN="$HERE/build/llm-generated.lume"
+  MODEL="${LLM_MODEL:-llm}"
+fi
 
 # ① Agent 规划记录（planning + tool_calls）——真实 Agent 的决策快照
 #    含 Agent 身份（identity）与工具调用来源认证元数据
 #    （provider / provider_version / permission / authorized / scope / input）。
 mkdir -p "$HERE/build"
-python3 - "$HERE/build/agent-plan.json" "$TASK" "$PROG" <<'PY'
+python3 - "$HERE/build/agent-plan.json" "$TASK" "$CODEGEN" "$MODEL" <<'PY'
 import json, sys, time, socket, hashlib, os
-out, task, prog = sys.argv[1], sys.argv[2], sys.argv[3]
+out, task, prog, model = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 def sha_file(p):
     with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
 def sha_json(obj):
@@ -35,7 +42,7 @@ plan = {
         "authorized_by": "policy-allow-read-analyze",
     },
     "task": task,
-    "model": "scripted-replay",  # 脚本回放；--llm 时由 llm-generate.sh 填真实模型
+    "model": model,  # 脚本回放 "scripted-replay"；--llm 时 LLM_MODEL（真实模型）
     "planning": [
         {"step": 1, "intent": "interpret user task", "action": task},
         {"step": 2, "intent": "read data source", "action": "import data/sample.lume parallel arrays"},
@@ -74,7 +81,9 @@ PY
 
 echo "== ② codegen + gate =="
 if [ "$LLM" -eq 1 ]; then
-  bash "$S/llm-generate.sh" "$PROG" || { echo "ABORT: LLM generate/gate failed"; exit 1; }
+  # 真实 LLM：生成到 build/llm-generated.lume（不覆盖种子程序），机器 gate 验证 + 反例回喂
+  bash "$S/llm-generate.sh" "$CODEGEN" || { echo "ABORT: LLM generate/gate failed"; exit 1; }
+  PROG="$CODEGEN"
 else
   bash "$S/gate.sh" "$PROG" || { echo "ABORT: gate did not pass"; exit 1; }
 fi

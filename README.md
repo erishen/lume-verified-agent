@@ -159,9 +159,16 @@ progress and evidence persist to `build/progress/` (survive a page refresh). Fil
 + `server/index.html` (frontend).
 
 > Note: by default this is **scripted replay** (canned decisions + seed program, no LLM);
-> `make web-llm` / the LLM toggle drives a real LLM (needs `LLM_API_KEY`). "Reproducible" is
-> scoped to the deterministic part the chain records — not a full replay of external data
-> sources, model responses, or non-deterministic tool calls (see `PLAN.md` §8).
+> `make web-llm` / the LLM toggle drives a **real LLM generation**
+> (`scripts/llm-generate.sh`). The LLM writes the program, the machine gate verifies it,
+> and on rejection the counter-example is appended to the prompt and it **retries**
+> (default 3 attempts) — the "AI writes, machine verifies, machine teaches" loop now also
+> applies to the Agent. Needs `LLM_API_KEY` + `LLM_BASE_URL` (OpenAI-compatible
+> `/chat/completions`) + `LLM_MODEL` (default `gpt-4o-mini`). The artifact lands in
+> `build/llm-generated.lume` (the seed program is not overwritten) and becomes the chain's
+> `program.path`. "Reproducible" is scoped to the deterministic part the chain records —
+> not a full replay of external data sources, model responses, or non-deterministic tool
+> calls (see `PLAN.md` §8).
 
 ## `/evidence` endpoint (agent dimension)
 

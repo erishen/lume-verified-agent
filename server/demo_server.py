@@ -278,7 +278,9 @@ TASKS = {
         {"label": "总销量与类别占比",
          "task": "compute total units, category shares, and per-category unit counts"},
     ],
-    "llm": {"available": False, "note": "make demo-llm 需 LLM_API_KEY + OpenAI 兼容端点；默认脚本回放"},
+    "llm": {"available": bool(os.environ.get("LLM_API_KEY")),
+            "model": os.environ.get("LLM_MODEL", ""),
+            "note": "真实 LLM 生成需 LLM_API_KEY + LLM_BASE_URL（OpenAI 兼容 /chat/completions）+ LLM_MODEL；默认脚本回放（无 key 时 LLM 开关不可用）"},
 }
 
 

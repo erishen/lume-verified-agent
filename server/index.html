@@ -232,6 +232,12 @@ async function init(){
     document.getElementById("hint").textContent =
       `数据源：${t.data_source.path}（${t.data_source.rows} 行，平行数组导出，三后端逐字节一致）。默认脚本回放；LLM 生成需密钥。`;
   }
+  const llmToggle = document.getElementById("llm");
+  if (t && t.llm && !t.llm.available){
+    llmToggle.disabled = true;
+    const hint = document.getElementById("hint");
+    hint.textContent += "（LLM 不可用：未设 LLM_API_KEY）";
+  }
   const sc = document.getElementById("scenario");
   if (t && t.scenarios){
     for (const s of t.scenarios){

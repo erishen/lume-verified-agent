@@ -132,8 +132,11 @@ make web
 `/api/evidence/<id>`、`/api/tasks`）+ `server/index.html`（前端）。
 
 > 说明：默认是**脚本化回放**（canned 决策 + 种子程序，无 LLM）；`make web-llm` / 勾选 LLM 开关
-> 才走真实 LLM 生成（需 `LLM_API_KEY`）。"可复现"限定为链条记录的确定性部分——不覆盖外部数据源、
-> 模型响应、非确定性工具调用的完全重放（见 PLAN.md §8）。
+> 才走**真实 LLM 生成**（`scripts/llm-generate.sh`）。LLM 写程序 → 机器 gate 验证 → 拒绝则把
+> counter-example 拼进提示词**重试**（默认 3 次）——「AI 写、机器验、机器教」的闭环也适用于 Agent。
+> 需 `LLM_API_KEY` + `LLM_BASE_URL`（OpenAI 兼容 `/chat/completions`）+ `LLM_MODEL`（默认 `gpt-4o-mini`）。
+> 产物写到 `build/llm-generated.lume`（不覆盖种子程序），作为本链的 `program.path`。
+> "可复现"限定为链条记录的确定性部分——不覆盖外部数据源、模型响应、非确定性工具调用的完全重放（见 PLAN.md §8）。
 
 ## `/evidence` 端点（agent 维度）
 
