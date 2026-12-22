@@ -73,6 +73,26 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
 - 这直接证明「**Agent 不能执行未经验证的代码 / 不能绕过权限控制**」——被拦截的调用
   从未产生副作用，且证据可被第三方独立验证。
 
+### 人工审批（Human-in-the-loop，绑定 run_id + event_id + input_hash）
+
+`LUME_APPROVAL_REQUIRED=1` 时，`run-verified.sh` 在 `verify → build` 之间插入**真实审批
+事件**，绑定被审批的具体任务与参数：
+
+```jsonc
+{ "type": "approval", "data": {
+    "run_id": "run-…",                      // 绑定本次运行
+    "approves": "evt-…-07",                  // 绑定被审批的 verify 事件（event_id）
+    "task_hash": "…",                        // 绑定任务
+    "params_hash": "…",                      // 绑定被审批的程序+参数（input_hash）
+    "approved_by": "human-reviewer", "decision": "approve" } }
+```
+
+- `verify-chain` 重算 `task_hash` / `params_hash` 并核对 `run_id` + `approves`——审批针对
+  「当时那个具体任务和参数」。
+- `make demo-approval-tamper` / Web「审批后替换」场景：审批后任务参数被替换
+  （`LUME_APPROVAL_TAMPER=1`）→ `appr.params` **断链**（params_hash 与实际执行不一致）。
+- 这防止「审批之后任务参数被替换」——审批绑定的是被验证的具体输入。
+
 ## 事件级 Evidence
 
 把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
@@ -143,6 +163,12 @@ make demo-dag
 
 # 未授权拦截（execute 越权 → policy 执行前拦截）
 make demo-unauthorized
+
+# 人工审批（approval 绑定 run_id + event_id + input_hash）
+make demo-approval
+
+# 审批后参数被替换（appr.params 断链）
+make demo-approval-tamper
 
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm

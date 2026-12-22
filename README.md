@@ -86,6 +86,27 @@ Policy Decision (policy-engine.sh) → Enforcement (intercept before execution) 
   access control**" — the intercepted call never had a side effect, and the evidence
   is independently verifiable.
 
+### Human-in-the-loop approval (binds run_id + event_id + input_hash)
+
+With `LUME_APPROVAL_REQUIRED=1`, `run-verified.sh` inserts a **real approval event**
+between `verify → build`, bound to the specific task and parameters being approved:
+
+```jsonc
+{ "type": "approval", "data": {
+    "run_id": "run-…",                      // bound to this run
+    "approves": "evt-…-07",                  // bound to the approved verify event (event_id)
+    "task_hash": "…",                        // bound to the task
+    "params_hash": "…",                      // bound to the approved program+args (input_hash)
+    "approved_by": "human-reviewer", "decision": "approve" } }
+```
+
+- `verify-chain` recomputes `task_hash` / `params_hash` and checks `run_id` + `approves` —
+  the approval is for "that specific task and parameters at that time".
+- `make demo-approval-tamper` / the web "swapped after approval" scenario: the task
+  parameters are swapped after approval (`LUME_APPROVAL_TAMPER=1`) → `appr.params`
+  **breaks** (params_hash does not match the actual execution).
+- This prevents "params swapped after approval" — the approval binds the verified inputs.
+
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
@@ -175,6 +196,12 @@ make demo-dag
 
 # Unauthorized interception (execute exceeds scope → policy intercepts before execution)
 make demo-unauthorized
+
+# Human-in-the-loop (approval binds run_id + event_id + input_hash)
+make demo-approval
+
+# Params swapped after approval (appr.params breaks)
+make demo-approval-tamper
 
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm

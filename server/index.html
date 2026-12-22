@@ -217,8 +217,9 @@ function renderEvents(events, dag){
   for (const e of events){
     const d = document.createElement("div");
     d.className = "evt";
+    const badge = e.type === "approval" ? " ✓ 审批" : (e.type === "recovery" ? " 🔄 恢复" : "");
     d.innerHTML =
-      `<div class="etype">${e.sequence}. ${e.type}</div>` +
+      `<div class="etype">${e.sequence}. ${e.type}${badge}</div>` +
       `<div><div class="eid">${e.event_id}${e.parent_event_id ? " ← " + e.parent_event_id : " (root)"}</div>` +
       `<div class="ehash">in ${short(e.input_hash)} · out ${short(e.output_hash)}</div></div>` +
       `<div class="esig">${e.signature ? "✓ signed" : "· no sig"}</div>`;

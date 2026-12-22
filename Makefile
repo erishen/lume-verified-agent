@@ -3,6 +3,8 @@
 #   make demo-llm        # end-to-end (REAL LLM): generate -> gate -> build -> run -> evidence -> verify-chain
 #   make demo-dag        # multi-agent DAG event view (LUME_EVENT_DAG=1)
 #   make demo-unauthorized  # policy enforcement: unauthorized execution intercepted
+#   make demo-approval      # human-in-the-loop: approval binds run_id+event_id+input_hash
+#   make demo-approval-tamper  # params swapped after approval -> appr.params breaks
 #   make demo-reject     # must-reject path (counter-example fed back)
 #   make demo-tamper     # chain-break detection
 SHELL := /bin/bash
@@ -10,7 +12,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -45,6 +47,14 @@ demo-dag:
 demo-unauthorized:
 	@echo "policy enforcement: an unauthorized/unauthorized program execution is intercepted before it runs"
 	@LUME_UNAUTHORIZED_DEMO=1 bash $(S)/agent-run.sh
+
+demo-approval:
+	@echo "human-in-the-loop: approval binds run_id + event_id + input_hash (params cannot be swapped after approval)"
+	@LUME_APPROVAL_REQUIRED=1 bash $(S)/agent-run.sh
+
+demo-approval-tamper:
+	@echo "human-in-the-loop: params swapped after approval -> appr.params must break the chain"
+	@LUME_APPROVAL_REQUIRED=1 LUME_APPROVAL_TAMPER=1 bash $(S)/agent-run.sh || true
 
 web:
 	@python3 $(HERE)server/demo_server.py --port $(if $(PORT),$(PORT),8787)

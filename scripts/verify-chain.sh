@@ -98,6 +98,24 @@ for ev in evs:
         "output_hash %s" % ("ok" if ev.get("output_hash") == ev_hash(ev.get("output")) else "MISMATCH"))
 chk(seq_ok and len(seen) == len(evs), "events.unique", "event_id unique & sequence monotonic")
 chk(parent_ok, "events.parent", "parent_event_id forms a chain (root null -> ... -> result)")
+# Human-in-the-loop：真实审批事件的绑定校验（LUME_APPROVAL_REQUIRED=1 时存在 approval 事件）。
+# 审批绑定 run_id + event_id + input_hash——重算 task_hash/params_hash，若审批后任务参数
+# 被替换（params_hash 与实际执行不一致），此处断链（防「审批后参数被换」）。
+apps = [ev for ev in evs if ev.get("type") == "approval"]
+if apps:
+    ap = apps[0]; ad = ap.get("data", {})
+    ver_ids = {ev["event_id"] for ev in evs if ev.get("type") == "verify"}
+    chk(ad.get("run_id") == e.get("run_id"), "appr.run_id", "approval bound to this run_id")
+    chk(ad.get("approves") in ver_ids, "appr.event", "approval approves a real verify event (%s)" % ad.get("approves"))
+    chk(ad.get("task_hash") == ev_hash(e.get("agent", {}).get("task", "")), "appr.task",
+        "task_hash %s" % ("ok" if ad.get("task_hash") == ev_hash(e.get("agent", {}).get("task", "")) else "MISMATCH"))
+    actual_params = {"program": e.get("program", {}).get("path"), "args": e.get("input", {}).get("args", [])}
+    chk(ad.get("params_hash") == ev_hash(actual_params), "appr.params",
+        "params_hash %s (binds the approved program+args; MISMATCH => params were swapped after approval)" % (
+            "ok" if ad.get("params_hash") == ev_hash(actual_params) else "MISMATCH"))
+    chk(ad.get("approved_by") and ad.get("decision") == "approve", "appr.decision",
+        "approved_by=%s decision=%s" % (ad.get("approved_by"), ad.get("decision")))
+    print("  ok   approval           bound run_id+event_id+input_hash (params cannot be swapped after approval)")
 # 演进点②扩展：事件 DAG 视图结构校验（若存在）。
 # 校验：parent 引用存在、唯一根、唯一 result 汇聚、合成节点带 synthetic 标记。
 dag = e.get("dag")

@@ -123,6 +123,11 @@ def run_pipeline(state):
         env["LUME_EVENT_DAG"] = "1"   # 多 Agent DAG 演示（合成节点锚定真实链）
     if state.seed == "unauthorized":
         env["LUME_UNAUTHORIZED_DEMO"] = "1"   # 未授权演示：execute 越权 → policy 拦截
+    if state.seed == "approval":
+        env["LUME_APPROVAL_REQUIRED"] = "1"   # HITL：approval 绑定 run_id+event_id+input_hash
+    if state.seed == "approval-tamper":
+        env["LUME_APPROVAL_REQUIRED"] = "1"   # HITL：审批后参数被替换 → appr.params 断链
+        env["LUME_APPROVAL_TAMPER"] = "1"
     cmd = [AGENT_RUN]
     if state.use_llm:
         cmd.append("--llm")
@@ -268,6 +273,10 @@ SEEDS = {
             "desc": "真实链上叠加多 Agent 协作 / 人工审批 / 失败恢复的事件 DAG 视图（LUME_EVENT_DAG=1）"},
     "unauthorized": {"label": "未授权拦截（policy enforcement）", "path": os.path.join(HERE, "programs", "analyze.lume"),
                      "desc": "execute 越权（未验证程序）→ policy 在执行前拦截 → evidence 记录 denial（LUME_UNAUTHORIZED_DEMO=1）"},
+    "approval": {"label": "人工审批（HITL 绑定）", "path": os.path.join(HERE, "programs", "analyze.lume"),
+                 "desc": "approval 事件绑定 run_id+event_id+input_hash，防审批后参数替换（LUME_APPROVAL_REQUIRED=1）"},
+    "approval-tamper": {"label": "审批后替换（防替换断链）", "path": os.path.join(HERE, "programs", "analyze.lume"),
+                        "desc": "审批后任务参数被替换 → appr.params 断链（LUME_APPROVAL_REQUIRED=1 + LUME_APPROVAL_TAMPER=1）"},
 }
 
 TASKS = {
@@ -279,6 +288,8 @@ TASKS = {
         {"id": "dangling", "label": SEEDS["dangling"]["label"], "desc": SEEDS["dangling"]["desc"]},
         {"id": "dag", "label": SEEDS["dag"]["label"], "desc": SEEDS["dag"]["desc"]},
         {"id": "unauthorized", "label": SEEDS["unauthorized"]["label"], "desc": SEEDS["unauthorized"]["desc"]},
+        {"id": "approval", "label": SEEDS["approval"]["label"], "desc": SEEDS["approval"]["desc"]},
+        {"id": "approval-tamper", "label": SEEDS["approval-tamper"]["label"], "desc": SEEDS["approval-tamper"]["desc"]},
     ],
     "presets": [
         {"label": "描述统计 + 按类别聚合",

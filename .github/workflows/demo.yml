@@ -181,3 +181,32 @@ jobs:
           PY
           grep -q "intercepted by policy" /tmp/unauth-run.log && echo "OK: run-verified reported the interception"
           grep -q "policy enforcement" /tmp/unauth-run.log && echo "OK: agent-run ran the enforcement step"
+
+      - name: Human-in-the-loop approval binding (run_id + event_id + input_hash)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          LUME_APPROVAL_REQUIRED=1 bash scripts/agent-run.sh >/tmp/appr-run.log 2>&1 || { echo "::error::approval agent run failed"; cat /tmp/appr-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 - "$EV" <<'PY'
+          import json, sys
+          e = json.load(open(sys.argv[1]))
+          ap = [ev for ev in e["events"] if ev["type"] == "approval"]
+          assert ap, "missing approval event"
+          ad = ap[0]["data"]
+          assert ad["run_id"] == e["run_id"], "approval not bound to run_id"
+          assert ad["approved_by"] == "human-reviewer" and ad["decision"] == "approve", "wrong approver"
+          ver = [ev for ev in e["events"] if ev["type"] == "verify"][0]
+          assert ad["approves"] == ver["event_id"], "approval not bound to verify event"
+          assert ad["task_hash"], "missing task_hash"
+          assert ad["params_hash"], "missing params_hash"
+          print("OK: approval binding verified (run_id + event_id + input_hash)")
+          PY
+          grep -q "ok   approval" /tmp/appr-run.log && echo "OK: verify-chain validated the approval binding"
+
+      - name: Approval tamper (params swapped after approval must break)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          if LUME_APPROVAL_REQUIRED=1 LUME_APPROVAL_TAMPER=1 bash scripts/agent-run.sh >/tmp/appr-tamper.log 2>&1; then
+            echo "::error::swapped approval should have broken the chain"; exit 1
+          fi
+          grep -q "appr.params" /tmp/appr-tamper.log && echo "OK: chain broke at appr.params (params swapped after approval)"

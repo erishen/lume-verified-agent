@@ -151,8 +151,29 @@ for tc in tool_calls:
                             "scope": tc.get("scope"), "input": tc.get("input")},
               {"output_sha256": tc.get("output_sha256")})
 add_event("codegen", {"program": rel}, {"program_sha256": prog_sha})
-add_event("verify", {"program": rel, "gate": "verify-ai-lume.sh"},
+verify_ev = add_event("verify", {"program": rel, "gate": "verify-ai-lume.sh"},
           {"verdict": m["gate"]["verdict"], "legs": m["gate"].get("legs", [])})
+# Human-in-the-loop（LUME_APPROVAL_REQUIRED=1）：真实审批事件，绑定 run_id + event_id + input_hash。
+# 审批针对「当时那个具体任务和参数」——params_hash 覆盖被审批的程序与参数；若审批后
+# 参数被替换（LUME_APPROVAL_TAMPER=1），verify-chain 重算 params_hash 即断链。
+approval = None
+if os.environ.get("LUME_APPROVAL_REQUIRED") == "1":
+    task_str = (plan or {}).get("task", "")
+    params = {"program": rel, "args": list(args)}
+    ph = ev_hash(params)
+    if os.environ.get("LUME_APPROVAL_TAMPER") == "1":
+        # 演示：审批后任务参数被替换（恶意替换），approval 记录的 hash 与实际执行不一致
+        params = {"program": "programs/evil.lume", "args": ["--swapped-after-approval"]}
+        ph = ev_hash(params)
+    approval = add_event("approval", {
+        "run_id": run_id,
+        "approves": verify_ev["event_id"],   # 被审批的 verify 事件（event_id 绑定）
+        "task_hash": ev_hash(task_str),
+        "params_hash": ph,                    # 被审批的任务参数（input_hash 绑定）
+        "approved_by": "human-reviewer",
+        "decision": "approve",
+        "note": "Human-in-the-loop: approval binds run_id + event_id + input_hash (params cannot be swapped after approval)",
+    }, {"approved": True})
 add_event("build", {"program": rel}, {"manifest_sha256": manifest_sha})
 add_event("execute", {"program": rel, "args": args},
           {"stdout_sha256": out_sha, "exit": int(rc),
