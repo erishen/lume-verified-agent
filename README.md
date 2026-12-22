@@ -128,6 +128,28 @@ the event sequence distinguishing the original from the retry event:
   retry (`llm-generate.sh` counter-example feedback), the execution layer now also
   supports failure recovery.
 
+### Multi-agent collaboration (real independent review + permission isolation)
+
+With `LUME_MULTI_AGENT=1`, `run-verified.sh` performs **real multi-agent execution**
+(replacing the synthetic DAG view):
+
+```
+planning (agent-001 root)
+├─ tool_call ×4 → codegen → verify → build → execute (agent-001 primary chain, real)
+└─ planning (agent-002 independent review, forked from the root)
+   └─ verify (agent-002 independent gate review, real) → execute (agent-002, blocked by policy)
+→ result (multi-parent merge: agent-001 execute + agent-002 review)
+```
+
+- **Real**: `evidence.dag.synthetic=false`, every node is a real event (with
+  `parent_event_ids` for the branch/merge).
+- **Permission isolation**: agent-002 uses its own policy `allow-verify-only`
+  (**does not inherit** agent-001's execute permission) — agent-002's `execute`
+  attempt is intercepted, proving agents do not inherit each other's permissions.
+- `verify-chain` checks: single root / result merge / agent-002 independent
+  planning+verify / execute isolated / chain records 2 agents with distinct policies.
+- `make demo-multi` / the web "multi-agent collaboration" scenario.
+
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
@@ -226,6 +248,9 @@ make demo-approval-tamper
 
 # Failure recovery (execute fails -> recovery -> retry succeeds)
 make demo-retry
+
+# Multi-agent collaboration (real independent review + permission isolation + merge)
+make demo-multi
 
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm

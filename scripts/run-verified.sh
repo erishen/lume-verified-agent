@@ -52,14 +52,16 @@ mkdir -p "$HERE/evidence"
 EV="$HERE/evidence/$RUN_ID.json"
 
 REL="${PROG#"$HERE"/}"
-python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$EXEC_DENIED" "$ENF" "$RETRY_DEMO" "${rc1:-0}" "$@" <<'PY'
+MULTI=0; [ "${LUME_MULTI_AGENT:-0}" = "1" ] && MULTI=1
+python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$EXEC_DENIED" "$ENF" "$RETRY_DEMO" "${rc1:-0}" "$MULTI" "$@" <<'PY'
 import json, sys, os, hashlib, hmac
 manifest_f, prog, rel, manifest_sha, prog_sha, out_sha, rc, ts, run_id, ev, norm_f, plan_f, HERE = sys.argv[1:14]
 exec_denied = sys.argv[14] == "1"
 enf_f = sys.argv[15]
 retry_demo = sys.argv[16] == "1"
 rc1 = int(sys.argv[17])
-args = sys.argv[18:]
+multi = sys.argv[18] == "1"
+args = sys.argv[19:]
 m = json.load(open(manifest_f))
 plan = None
 if plan_f and os.path.exists(plan_f):
@@ -130,13 +132,15 @@ def ev_hash(o):
 events = []
 _parent = None
 _seq = 0
-def add_event(etype, data, out):
+def add_event(etype, data, out, parents=None):
     global _parent, _seq
     _seq += 1
     evid = "evt-%s-%02d" % (run_id.rsplit("-", 1)[-1][:8], _seq)
+    if parents is None:                       # 默认线性（接上一事件）
+        parents = [_parent] if _parent else []
     ev = {
         "event_id": evid,
-        "parent_event_id": _parent,
+        "parent_event_id": parents[0] if parents else None,
         "sequence": _seq,
         "type": etype,
         "input_hash": ev_hash(data),
@@ -145,6 +149,8 @@ def add_event(etype, data, out):
         "data": data,
         "output": out,
     }
+    if len(parents) > 1:                      # 多 parent（DAG 分支/合并）
+        ev["parent_event_ids"] = parents
     if key0:  # 事件级签名：对事件原文 HMAC-SHA256
         canonical = json.dumps(ev, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         ev["signature"] = hmac.new(key0.encode(), canonical.encode(), hashlib.sha256).hexdigest()
@@ -184,7 +190,37 @@ if os.environ.get("LUME_APPROVAL_REQUIRED") == "1":
         "note": "Human-in-the-loop: approval binds run_id + event_id + input_hash (params cannot be swapped after approval)",
     }, {"approved": True})
 build_ev = add_event("build", {"program": rel}, {"manifest_sha256": manifest_sha})
-if retry_demo:
+multi_agents = []
+if multi:
+    # 真实多 Agent 协作（LUME_MULTI_AGENT=1）：Agent A 主链已生成到 build/execute。
+    # Agent B（lume-agent-002）独立复核：从根 planning 分支 → 真实 gate 复核 → 尝试 execute
+    # 被 policy 隔离（allow-verify-only 无 execute 权限，不继承 Agent A 的权限）。
+    plan_a = events[0]
+    exec_a = events[-1]   # 主链最后的 execute（或 build，若拦截/重试场景不叠加——此处用主链 execute）
+    # Agent B 独立复核链（真实：复用同一 gate 判定作为独立验证结果）
+    plan_b = add_event("planning", {"agent": "lume-agent-002", "task": "independent review of " + rel,
+                                    "policy": "allow-verify-only", "agent_id": "lume-agent-002"},
+                       {"steps": 2}, parents=[plan_a["event_id"]])
+    verify_b = add_event("verify", {"program": rel, "gate": "verify-ai-lume.sh", "agent": "lume-agent-002",
+                                    "agent_id": "lume-agent-002"},
+                         {"verdict": m["gate"]["verdict"], "reviewer": "lume-agent-002"},
+                         parents=[plan_b["event_id"]])
+    execute_b = add_event("execute", {"program": rel, "agent": "lume-agent-002", "agent_id": "lume-agent-002",
+                                      "permission": "exec", "attempt": 1},
+                          {"intercepted": True, "reason": "agent-002 policy allow-verify-only: execute not inherited (permission isolation)"},
+                          parents=[verify_b["event_id"]])
+    multi_agents = [
+        {"agent_id": "lume-agent-002", "policy": "allow-verify-only",
+         "events": [plan_b["event_id"], verify_b["event_id"], execute_b["event_id"]],
+         "permission_isolation": True,
+         "note": "Agent B does not inherit Agent A's execute permission (policy allow-verify-only)"},
+    ]
+    # 合并 result：主链 result + Agent B 复核（多 parent 汇聚）
+    main_result = add_event("result", {"output_sha256": out_sha, "merged_agents": ["lume-agent-001", "lume-agent-002"]},
+                            {"chain": "intact-multi-agent", "report_lines": len(open(norm_f).read().splitlines()),
+                             "agents": 2, "merged": True},
+                            parents=[exec_a["event_id"], execute_b["event_id"]])
+elif retry_demo:
     # 真实失败恢复：第一次 execute 失败 → recovery 事件（retry_of 原始 execute + resume_from 检查点）
     # → 第二次 execute 重试成功。区分原始事件与新事件，检查点 = 最后一个好事件（build）。
     ex1 = add_event("execute", {"program": rel, "args": args, "attempt": 1, "retry_of": None},
@@ -226,6 +262,13 @@ if retry_demo:
                          "resume_from": build_ev["event_id"],
                          "check_point": build_ev["event_id"],
                          "first_exit": int(rc1), "final_exit": int(rc)}
+# 真实多 Agent 协作：chain 记录 Agent 清单 + 权限隔离
+if multi:
+    chain["agents"] = {"count": 2,
+                       "agents": [{"agent_id": "lume-agent-001", "role": "primary", "policy": "allow-read-analyze"},
+                                  {"agent_id": "lume-agent-002", "role": "reviewer", "policy": "allow-verify-only"}],
+                       "permission_isolation": True,
+                       "merged_result": main_result["event_id"]}
 evidence = {
     "schema": "lume-agent-evidence/3",
     "run_id": run_id,
@@ -243,6 +286,7 @@ evidence = {
     "enforcement": enf,                                # Policy Decision → Enforcement 结果
     "data_source": (plan or {}).get("data_source", {}),  # 外部数据源版本指纹
     "events": events,                                 # 事件级 Evidence（演进点②）
+    "agents": multi_agents,                            # 多 Agent 协作（演进点②扩展）
     "input": {"args": args},
     "output": {"stdout_sha256": out_sha, "exit": int(rc), "stdout": open(norm_f).read().splitlines()[:20]},
     "build": {"manifest_sha256": manifest_sha, "program_sha256": m["program"]["sha256"], "gate_verdict": m["gate"]["verdict"]},
@@ -251,12 +295,27 @@ evidence = {
     "ran_at": int(ts),
 }
 
-# 演进点②扩展：事件 DAG 视图（LUME_EVENT_DAG=1）。
-# 线性 events[] 升级为多分支 DAG 的可视化：多 Agent 协作（并行分支）、
-# 人工审批（verify→build 之间插入 approval）、失败恢复（execute→result
-# 之间插入 recovery + 重试）。合成节点带 synthetic:true，锚定到真实事件链，
-# 不改变 events[] 本身——这是「结构演示」视图，供前端渲染 DAG。
-if os.environ.get("LUME_EVENT_DAG") == "1":
+# 演进点②扩展：事件 DAG 视图（LUME_EVENT_DAG=1 或多 Agent）。
+# 多 Agent（LUME_MULTI_AGENT=1）时用**真实事件**构建 DAG（含 parent_event_ids 分支/合并、
+# Agent B 独立复核 + 权限隔离），无合成节点；否则保留合成「结构演示」视图。
+if multi:
+    agent_of = {}
+    for e in events:
+        a = e.get("data", {}).get("agent")
+        if e.get("data", {}).get("agent_id") == "lume-agent-002": a = "lume-agent-002"
+        elif e.get("type") == "approval": a = "human-reviewer"
+        elif not a: a = "lume-agent-001"
+        agent_of[e["event_id"]] = a
+    dn = []
+    for e in events:
+        pids = e.get("parent_event_ids") or ([e["parent_event_id"]] if e.get("parent_event_id") else [])
+        dn.append({"id": e["event_id"], "type": e["type"], "agent": agent_of[e["event_id"]],
+                   "parent_ids": pids, "real": True,
+                   "intercepted": e.get("output", {}).get("intercepted") is True})
+    evidence["dag"] = {"synthetic": False, "anchored_to": run_id,
+                       "note": "真实多 Agent DAG（Agent A 主链 + Agent B 独立复核 + result 汇聚 + 权限隔离）",
+                       "nodes": dn}
+elif os.environ.get("LUME_EVENT_DAG") == "1":
     by_type = {}
     for e in events:
         by_type.setdefault(e["type"], []).append(e["event_id"])

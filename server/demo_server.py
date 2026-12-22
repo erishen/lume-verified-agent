@@ -130,6 +130,8 @@ def run_pipeline(state):
         env["LUME_APPROVAL_TAMPER"] = "1"
     if state.seed == "retry":
         env["LUME_RETRY_DEMO"] = "1"   # 失败恢复：execute 第一次失败 → recovery → 重试成功
+    if state.seed == "multi":
+        env["LUME_MULTI_AGENT"] = "1"   # 多 Agent：Agent A 主链 + Agent B 独立复核 + 权限隔离
     cmd = [AGENT_RUN]
     if state.use_llm:
         cmd.append("--llm")
@@ -281,6 +283,8 @@ SEEDS = {
                         "desc": "审批后任务参数被替换 → appr.params 断链（LUME_APPROVAL_REQUIRED=1 + LUME_APPROVAL_TAMPER=1）"},
     "retry": {"label": "失败恢复（重试 + 检查点）", "path": os.path.join(HERE, "programs", "analyze.lume"),
               "desc": "execute 第一次失败 → recovery 事件（retry_of + resume_from 检查点）→ 重试成功（LUME_RETRY_DEMO=1）"},
+    "multi": {"label": "多 Agent 协作（真实 + 权限隔离）", "path": os.path.join(HERE, "programs", "analyze.lume"),
+              "desc": "Agent A 主链 + Agent B 独立复核（真实）+ result 汇聚 + 权限隔离（Agent B 不继承 execute，LUME_MULTI_AGENT=1）"},
 }
 
 TASKS = {
@@ -295,6 +299,7 @@ TASKS = {
         {"id": "approval", "label": SEEDS["approval"]["label"], "desc": SEEDS["approval"]["desc"]},
         {"id": "approval-tamper", "label": SEEDS["approval-tamper"]["label"], "desc": SEEDS["approval-tamper"]["desc"]},
         {"id": "retry", "label": SEEDS["retry"]["label"], "desc": SEEDS["retry"]["desc"]},
+        {"id": "multi", "label": SEEDS["multi"]["label"], "desc": SEEDS["multi"]["desc"]},
     ],
     "presets": [
         {"label": "描述统计 + 按类别聚合",

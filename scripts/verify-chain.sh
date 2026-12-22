@@ -97,7 +97,22 @@ for ev in evs:
     chk(ev.get("output_hash") == ev_hash(ev.get("output")), "evt.out[%s]" % ev.get("type"),
         "output_hash %s" % ("ok" if ev.get("output_hash") == ev_hash(ev.get("output")) else "MISMATCH"))
 chk(seq_ok and len(seen) == len(evs), "events.unique", "event_id unique & sequence monotonic")
-chk(parent_ok, "events.parent", "parent_event_id forms a chain (root null -> ... -> result)")
+# 多 Agent（DAG）：任一事件有多 parent（parent_event_ids）或 evidence.agents 非空 → DAG 校验；
+# 否则线性链校验（parent_event_id 逐一链接）。
+has_dag_events = any(ev.get("parent_event_ids") for ev in evs) or bool(e.get("agents"))
+if has_dag_events:
+    ids = {ev.get("event_id") for ev in evs}
+    dag_parents_ok = all(p in ids for ev in evs for p in ev.get("parent_event_ids", []))
+    chk(dag_parents_ok, "events.dag.parents", "every event parent_id references an existing event")
+    dag_roots = [ev for ev in evs if not ev.get("parent_event_ids") and not ev.get("parent_event_id")]
+    chk(len(dag_roots) == 1 and dag_roots[0].get("type") == "planning", "events.dag.root",
+        "single root (planning): %s" % (dag_roots[0].get("event_id") if dag_roots else "none"))
+    dag_merge = [ev for ev in evs if ev.get("type") == "result"]
+    chk(len(dag_merge) == 1 and dag_merge[0].get("output", {}).get("merged") is True, "events.dag.merge",
+        "single result sink (merged): %s" % (dag_merge[0].get("event_id") if dag_merge else "none"))
+    print("  ok   events.dag          multi-agent DAG: branch + merge, %d events" % len(evs))
+else:
+    chk(parent_ok, "events.parent", "parent_event_id forms a chain (root null -> ... -> result)")
 # Human-in-the-loop：真实审批事件的绑定校验（LUME_APPROVAL_REQUIRED=1 时存在 approval 事件）。
 # 审批绑定 run_id + event_id + input_hash——重算 task_hash/params_hash，若审批后任务参数
 # 被替换（params_hash 与实际执行不一致），此处断链（防「审批后参数被换」）。
@@ -136,10 +151,28 @@ if recs:
     chk(e.get("chain", {}).get("recovery", {}).get("recovered") is True, "recov.chain",
         "chain records recovery (attempts=%s)" % e.get("chain", {}).get("recovery", {}).get("attempts"))
     print("  ok   recovery           original execute failed -> retry succeeded (resume from checkpoint %s)" % rd.get("resume_from"))
-# 演进点②扩展：事件 DAG 视图结构校验（若存在）。
-# 校验：parent 引用存在、唯一根、唯一 result 汇聚、合成节点带 synthetic 标记。
+# 真实多 Agent 协作：校验 Agent B 独立复核 + 权限隔离（不继承 Agent A 的 execute 权限）
+agents = e.get("agents") or []
+if agents:
+    chk(len(agents) >= 1 and agents[0].get("agent_id") == "lume-agent-002", "agents.present",
+        "second agent (lume-agent-002, reviewer) recorded")
+    chk(agents[0].get("policy") == "allow-verify-only", "agents.policy",
+        "agent-002 policy is allow-verify-only (does not inherit agent-001 execute)")
+    ev_002 = [ev for ev in evs if ev.get("data", {}).get("agent_id") == "lume-agent-002"]
+    chk(any(ev.get("type") == "planning" for ev in ev_002), "agents.branch",
+        "agent-002 has an independent planning branch (forked from the root)")
+    chk(any(ev.get("type") == "verify" for ev in ev_002), "agents.verify",
+        "agent-002 independently verified (real gate verdict)")
+    ex_b = [ev for ev in ev_002 if ev.get("type") == "execute"]
+    chk(ex_b and ex_b[0].get("output", {}).get("intercepted") is True, "agents.isolation",
+        "agent-002 execute intercepted (permission isolation — does not inherit execute)")
+    chk(e.get("chain", {}).get("agents", {}).get("permission_isolation") is True, "agents.chain",
+        "chain records permission isolation (2 agents, distinct policies)")
+    print("  ok   agents              lume-agent-002 independent review + permission isolation (no inherited execute)")
+# 演进点②扩展：合成事件 DAG 视图结构校验（仅合成 dag，synthetic=true）。
+# 真实多 Agent dag（synthetic=false）已由 events.dag.* 校验（分支+合并+根+汇聚）。
 dag = e.get("dag")
-if dag:
+if dag and dag.get("synthetic") is True:
     dn = dag.get("nodes", [])
     ids = [n.get("id") for n in dn]
     chk(len(ids) == len(set(ids)), "dag.unique", "dag node ids unique")

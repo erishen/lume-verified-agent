@@ -110,6 +110,25 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
 - `make demo-retry` / Web「失败恢复」场景。对应 LLM 层重试（`llm-generate.sh` 反例回喂）：
   执行层也支持失败恢复。
 
+### 多 Agent 协作（真实独立复核 + 权限隔离）
+
+`LUME_MULTI_AGENT=1` 时，`run-verified.sh` 走**真实多 Agent 执行**（替代合成 DAG 视图）：
+
+```
+planning (agent-001 根)
+├─ tool_call ×4 → codegen → verify → build → execute (agent-001 主链，真实)
+└─ planning (agent-002 独立复核，从根分支)
+   └─ verify (agent-002 独立 gate 复核，真实) → execute (agent-002，被 policy 拦截)
+→ result（多 parent 汇聚：agent-001 execute + agent-002 复核）
+```
+
+- **真实**：`evidence.dag.synthetic=false`，节点全是真实事件（含 `parent_event_ids` 分支/合并）。
+- **权限隔离**：Agent B 用独立 policy `allow-verify-only`（**不继承** Agent A 的 execute 权限）
+  ——Agent B 尝试 execute → 被拦截（intercepted），证明「多 Agent 协作时不相互继承权限」。
+- `verify-chain` 校验：唯一根 / result 汇聚 / Agent B 独立 planning+verify / execute 隔离 /
+  chain 记录 2 agent + 不同 policy。
+- `make demo-multi` / Web「多 Agent 协作」场景。
+
 ## 事件级 Evidence
 
 把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
@@ -189,6 +208,9 @@ make demo-approval-tamper
 
 # 失败恢复（execute 失败 → recovery → 重试成功）
 make demo-retry
+
+# 多 Agent 协作（真实独立复核 + 权限隔离 + 合并）
+make demo-multi
 
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm

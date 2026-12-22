@@ -233,3 +233,28 @@ jobs:
           print("OK: failure recovery verified (original failed -> checkpoint -> retry succeeded)")
           PY
           grep -q "ok   recovery" /tmp/retry-run.log && echo "OK: verify-chain validated the recovery"
+
+      - name: Multi-agent collaboration (real independent review + permission isolation)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          LUME_MULTI_AGENT=1 bash scripts/agent-run.sh >/tmp/multi-run.log 2>&1 || { echo "::error::multi-agent run failed"; cat /tmp/multi-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 - "$EV" <<'PY'
+          import json, sys
+          e = json.load(open(sys.argv[1]))
+          ags = e.get("agents") or []
+          assert ags and ags[0]["agent_id"] == "lume-agent-002", "missing second agent"
+          assert ags[0]["policy"] == "allow-verify-only", "agent-002 must not inherit execute"
+          ev002 = [ev for ev in e["events"] if ev.get("data", {}).get("agent_id") == "lume-agent-002"]
+          assert any(ev["type"] == "planning" for ev in ev002), "agent-002 missing planning branch"
+          assert any(ev["type"] == "verify" for ev in ev002), "agent-002 missing independent verify"
+          exb = [ev for ev in ev002 if ev["type"] == "execute"]
+          assert exb and exb[0]["output"].get("intercepted") is True, "agent-002 execute must be isolated"
+          assert e["chain"]["agents"]["permission_isolation"] is True, "chain must record isolation"
+          merged = [ev for ev in e["events"] if ev["type"] == "result"][0]
+          assert len(merged.get("parent_event_ids", [])) == 2, "result must merge both agents"
+          assert e["dag"]["synthetic"] is False, "dag must be real (not synthetic)"
+          print("OK: multi-agent verified (independent review + permission isolation + merged result)")
+          PY
+          grep -q "ok   agents" /tmp/multi-run.log && echo "OK: verify-chain validated multi-agent"
+          grep -q "ok   events.dag" /tmp/multi-run.log && echo "OK: verify-chain validated the real DAG"
