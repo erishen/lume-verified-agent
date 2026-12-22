@@ -121,7 +121,9 @@ make web
 - **输入**：预置任务下拉 + 自由文本，场景选择（must-pass / must-reject），LLM 开关（可选）。
 - **实时**：7 阶段流水线（planning → tool_calls → codegen → verify → build → execute → evidence）
   逐个点亮；日志实时滚动；链判定横幅（`CHAIN INTACT` / `CHAIN BROKEN`）。
-- **Evidence**：结束后展示完整证据 JSON（task / model / planning / tool_calls / chain）。
+- **Evidence**：结束后展示完整证据 JSON（task / model / planning / tool_calls / chain），
+  并渲染**事件级时间线**（planning → tool_call → codegen → verify → build → execute → result，
+  每个事件含 event_id / parent 链接 / input_hash / output_hash / 签名标记）。
 - **must-reject**：选「验证拒绝」场景，`verify` 标红，日志给出 counter-example（语义悬空诊断）——
   直观展示「机器拒 + 反例回喂」。
 

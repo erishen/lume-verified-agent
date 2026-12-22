@@ -146,7 +146,9 @@ data-analysis task**, **watch the Agent's full chain progress in real time**, an
   evidence) lights up stage by stage; the log scrolls in real time; a chain banner shows
   `CHAIN INTACT` / `CHAIN BROKEN`.
 - **Evidence**: the full evidence JSON (task / model / planning / tool_calls / chain) is shown
-  when done.
+  when done, plus an **event timeline** (planning → tool_call → codegen → verify → build →
+  execute → result, each event with event_id / parent link / input_hash / output_hash /
+  signature badge).
 - **must-reject**: choose the "verification rejected" scenario — `verify` turns red and the log
   carries the counter-example (dangling-semantic diagnostic) — a direct look at "machine rejects,
   counter-example feeds back."
