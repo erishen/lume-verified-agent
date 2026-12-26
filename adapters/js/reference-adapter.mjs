@@ -12,7 +12,8 @@
  *   node adapters/js/reference-adapter.mjs [program.json] -o build/js-evidence.json
  */
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 
 // ── 契约 canonical：sort_keys + 紧凑分隔符（对齐 Python json.dumps(sort_keys=True, separators=(",",":"))）
 function canon(o) {
@@ -114,5 +115,5 @@ const program = progFile ? JSON.parse(readFileSync(progFile, "utf8"))
 const runId = "run-js-" + new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 15);
 const evidence = buildEvidence(program, runId);
 const out = JSON.stringify(evidence, null, 2);
-if (outFile) { writeFileSync(outFile, out); console.log("evidence written:", outFile); }
+if (outFile) { mkdirSync(dirname(outFile), { recursive: true }); writeFileSync(outFile, out); console.log("evidence written:", outFile); }
 else console.log(out);
