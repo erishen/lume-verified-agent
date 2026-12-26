@@ -74,6 +74,7 @@ contract:
 	@node adapters/js/reference-adapter.mjs -o build/js-evidence.json >/dev/null
 	@python3 contracts/verify-contract.py build/js-evidence.json
 	@echo "  ... and the lume stack evidence satisfies the same contract (cross-stack)"
+	@[ -n "$$(ls -t evidence/*.json 2>/dev/null)" ] || bash $(S)/agent-run.sh >/dev/null 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 
 web:
