@@ -1,0 +1,1 @@
+/Users/erishen/Workspace/CNB/individular-invest/work/lume/lume-verified-agent/adapters/rust/target/release/reference-adapter-rust: /Users/erishen/Workspace/CNB/individular-invest/work/lume/lume-verified-agent/adapters/rust/src/main.rs

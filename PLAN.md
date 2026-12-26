@@ -106,7 +106,7 @@ agent.chain =
 | 人工审批（HITL 绑定） | `LUME_APPROVAL_REQUIRED=1` → 真实 approval 事件绑定 `run_id + event_id + input_hash`（approves/task_hash/params_hash）；`LUME_APPROVAL_TAMPER=1` 演示审批后参数替换 → `appr.params` 断链；`make demo-approval` / `demo-approval-tamper` | `run-verified.sh` + `verify-chain.sh` |
 | 失败恢复（真实重试 + 检查点） | `LUME_RETRY_DEMO=1` → execute#1 failed → recovery（retry_of + resume_from 检查点=build）→ execute#2 重试成功 → result intact-after-recovery；verify-chain 校验原始/重试区分 + 检查点 + 恢复成功；`make demo-retry` | `run-verified.sh` + `verify-chain.sh` |
 | 多 Agent 协作（真实） | `LUME_MULTI_AGENT=1` → Agent A 主链 + Agent B 独立复核（真实 gate）+ 权限隔离（allow-verify-only 不继承 execute）+ result 多 parent 汇聚；`evidence.dag.synthetic=false`（真实事件 DAG）；verify-chain 校验根/汇聚/隔离；`make demo-multi` | `run-verified.sh` + `verify-chain.sh` |
-| 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `adapters/js/reference-adapter.mjs`（Node/JS 参考 adapter，**非 lume-core 栈**）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 JS 与 lume 栈产出**同一契约**、契约校验器全绿、篡改断契约 | `contracts/` + `adapters/js/` |
+| 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `adapters/js/reference-adapter.mjs`（Node/JS）+ `adapters/rust/`（Rust，均**非 lume-core 栈**）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 **JS / Rust / lume 三栈**产出**同一契约**、契约校验器全绿、篡改断契约 | `contracts/` + `adapters/js/` + `adapters/rust/` |
 | Attestation（L2 签名预言机） | `LUME_ATTESTATION=1` → `attestation/keygen.mjs`（Ed25519 keypair，私钥 chmod 600）+ `attestation/signing-oracle.mjs`（独立进程持私钥，对 evidence canonical Ed25519 签名，附加 `evidence.attestation`）+ `attestation/verify-attestation.mjs`（外部公钥独立验证 + 重算 signed_payload_sha）；篡改 → 断；`make demo-attest` | `attestation/` + `run-verified.sh` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
@@ -161,14 +161,14 @@ agent.chain =
   Claude Code/Codex 需各自实现验证 gate + 执行环境 + 证据采集适配器（非直接复用 Lume 验证）。
   **契约 + 参考 adapter 已实现**（见 §5）：`contracts/evidence.schema.json` +
   `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）
-  + `adapters/js/reference-adapter.mjs`（Node/JS 参考 adapter，**非 lume-core 栈**）——
-  `make contract` 验证 JS adapter 与 lume 栈**产出同一契约**，契约校验器独立重算全绿；
-  篡改 → 断契约。待进一步：TS/Rust adapter、`verify-chain` 与 `verify-contract` 归一。
+  + `adapters/js/reference-adapter.mjs`（Node/JS）+ `adapters/rust/`（Rust，均**非 lume-core 栈**）——
+  `make contract` 验证 **JS / Rust / lume 三栈产出同一契约**，契约校验器独立重算全绿；
+  篡改 → 断契约。待进一步：TS adapter、`verify-chain` 与 `verify-contract` 归一。
 
 > **P2 进度**：设计文档 `docs/design-p2.md`（跨语言 Adapter + Attestation）；**跨语言契约已实现**
-> （§5 E：`contracts/` + `adapters/js/reference-adapter.mjs`，`make contract` 全绿）；**Attestation L2
+> （§5 E：`contracts/` + `adapters/js/` + `adapters/rust/`，`make contract` 三栈全绿）；**Attestation L2
 > 签名预言机已实现**（§5：`attestation/` Ed25519 私钥隔离 + 外部公钥验证，`make demo-attest`）。
-> 真·私钥隔离（远端签名服务 / TEE）与第二个参考 adapter（TS/Rust）仍为后续。
+> 真·私钥隔离（远端签名服务 / TEE）与 TS adapter 仍为后续。
 
 > 定位：**Reference Implementation / Verifiable Agent Execution Architecture**，
 > 非生产级平台。不宣称「业务正确性证明」或「形式化验证」。

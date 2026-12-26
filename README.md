@@ -163,10 +163,12 @@ to implementation — **contract-first + a reference adapter proving the contrac
   — it **trusts no language implementation**.
 - **Reference adapter**: `adapters/js/reference-adapter.mjs` (Node/JS, **zero-dependency,
   non-lume-core stack**) — a minimal data-analysis DSL's gate (Node structural check) + runtime
-  + evidence collection, producing **contract-consistent** evidence.
+  + evidence collection, producing **contract-consistent** evidence;
+  **`adapters/rust/` (Rust reference adapter, non-lume-core stack)** — also produces
+  contract-consistent evidence.
 - **Cross-stack agreement**: the existing lume-stack evidence also carries `contract` + `source`
-  (program source, independently recomputable) — `make contract` verifies **the JS adapter and
-  the lume stack produce the same contract**, the contract verifier recomputes everything green;
+  (program source, independently recomputable) — `make contract` verifies **the JS / Rust / lume
+  three stacks produce the same contract**, the contract verifier recomputes everything green;
   changing one byte (`source_sha256`) → **contract breaks**.
 - Corresponds to `docs/design-p2.md` §2; Attestation (L2) remains a design (needs hardware /
   signing-service decision).
@@ -295,7 +297,7 @@ make demo-retry
 # Multi-agent collaboration (real independent review + permission isolation + merge)
 make demo-multi
 
-# P2 contract: reference adapter (Node) -> contract-consistent evidence -> verify-contract recomputes
+# P2 contract: reference adapters (Node + Rust) -> contract-consistent evidence -> verify-contract recomputes
 make contract
 
 # P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
@@ -387,6 +389,7 @@ lume-verified-agent/
 ├── docs/design-p2.md       # P2 design: cross-language Verification Adapter + Execution Attestation (design, not impl)
 ├── contracts/              # P2 contract layer (language-agnostic): evidence.schema.json + chain-invariants.md + verify-contract.py
 ├── adapters/js/            # P2 reference adapter (Node/JS, non-lume-core stack): reference-adapter.mjs
+├── adapters/rust/          # P2 reference adapter (Rust, non-lume-core stack): cargo project (gate+runtime+evidence)
 ├── attestation/            # P2 Attestation (L2): keygen + signing-oracle (private key isolated) + verify-attestation
 ├── server/
 │   ├── demo_server.py      # interactive web backend (/api/run, /api/evidence, /api/tasks)
