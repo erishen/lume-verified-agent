@@ -179,12 +179,17 @@ to implementation — **contract-first + a reference adapter proving the contrac
 
 With `LUME_ATTESTATION=1`, evidence is upgraded from "tamper-detectable / origin-verifiable"
 to "**execution-environment provable**" — a **signing oracle** (scheme A, no TEE hardware)
-Ed25519-signs the evidence:
+Ed25519-signs the evidence. Two isolation tiers:
 
-- **Private-key isolation**: `attestation/keygen.mjs` generates a keypair (private key
-  `build/attest.key`, chmod 600); `attestation/signing-oracle.mjs` is a **separate process**
-  — the private key is read only inside that process/file, **never in the agent-run /
-  execution environment** (simulates a remote signing service).
+- **① Remote signing service (HTTP, private key server-side)**: `attestation/signing-oracle-server.mjs`
+  (default `127.0.0.1:8734`) — the private key lives **only in the server process/file** (chmod 600);
+  it exposes `POST /sign` (receives evidence, returns signed evidence) and `GET /pubkey` (public key).
+  The client `attestation/oracle-client.mjs` only POSTs evidence and receives the signature —
+  **never touches the private key** (true-isolation shape; the interface can be swapped for a
+  cross-machine / TEE oracle). When `LUME_ATTEST_ORACLE_URL` is set, `run-verified.sh` uses HTTP;
+  `make demo-attest-remote`.
+- **② Local separate process (fallback)**: `attestation/signing-oracle.mjs` is a **separate process**
+  — the private key is read only inside that process/file, never in the agent-run / execution environment.
 - **Signing**: Ed25519 over the evidence canonical (minus `signature`/`attestation`), written
   to `evidence.attestation` (an **additive field; does not change `events[]`/`chain`**).
 - **Independent verification**: `attestation/verify-attestation.mjs` verifies against the
@@ -193,9 +198,9 @@ Ed25519-signs the evidence:
 - **Tamper-evident**: changing any evidence field → `signed_payload_sha` MISMATCH + signature
   INVALID → breaks.
 - Strength ladder: L0 tamper-evident (default) → L1 HMAC (`LUME_EVIDENCE_KEY`) → L2 attested
-  (this implementation); `make demo-attest`. Honest scope: local process/file isolation = a
-  **reference implementation**; true isolation needs a remote signing service / TEE
-  (`docs/design-p2.md` §3 scheme B remains a design).
+  (this implementation); `make demo-attest` (local process) / `make demo-attest-remote` (HTTP).
+  Honest scope: local process/file isolation = a **reference implementation**; true cross-machine /
+  hardware-level isolation needs a TEE (`docs/design-p2.md` §3 scheme B remains a design).
 
 ## Event-level evidence
 
@@ -305,6 +310,9 @@ make contract
 # P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
 make demo-attest
 
+# P2 Attestation (remote signing service): private key stays server-side (HTTP) -> verify with external pub key
+make demo-attest-remote
+
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm
 
@@ -393,7 +401,7 @@ lume-verified-agent/
 ├── adapters/js/            # P2 reference adapter (Node/JS, non-lume-core stack): reference-adapter.mjs
 ├── adapters/ts/            # P2 reference adapter (TypeScript, Node native type-stripping): reference-adapter.mts
 ├── adapters/rust/          # P2 reference adapter (Rust, non-lume-core stack): cargo project (gate+runtime+evidence)
-├── attestation/            # P2 Attestation (L2): keygen + signing-oracle (private key isolated) + verify-attestation
+├── attestation/            # P2 Attestation (L2): keygen + signing-oracle (private key isolated) + signing-oracle-server (HTTP key server-side) + oracle-client + verify-attestation
 ├── server/
 │   ├── demo_server.py      # interactive web backend (/api/run, /api/evidence, /api/tasks)
 │   └── index.html          # frontend: task input + 7-stage live pipeline + evidence viewer
