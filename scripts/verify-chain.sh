@@ -82,7 +82,8 @@ ds_ok = ds.get("sha256") == sha_file(data_f)
 chk(ds_ok, "data_source", "sha256 %s (%s %s)" % ("ok" if ds_ok else "MISMATCH", ds.get("path"), ds.get("version", "")))
 # 演进点②：事件级 Evidence —— event_id 唯一、sequence 递增、parent 链接、前后摘要、事件签名
 def ev_hash(o):
-    return hashlib.sha256(json.dumps(o, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    # 契约 canonical：sort_keys + 紧凑分隔符（",",":"）——与 run-verified.sh / verify-contract.py 对齐。
+    return hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
 evs = e.get("events", [])
 chk(len(evs) >= 7, "events", "%d events (planning/tool_call/codegen/verify/build/execute/result)" % len(evs))
 seen = set(); prev = None; seq_ok = True; parent_ok = True

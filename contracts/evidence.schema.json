@@ -1,0 +1,126 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/erishen/lume-verified-agent/blob/main/contracts/evidence.schema.json",
+  "title": "lume-agent-evidence contract",
+  "description": "语言无关的证据契约：任何语言/宿主的 VerificationAdapter 产出的 evidence 必须满足此 schema。契约保证'证据可被第三方独立校验'，不信任任何语言实现细节。见 docs/design-p2.md §2。",
+  "type": "object",
+  "required": ["contract", "agent", "events", "chain"],
+  "properties": {
+    "contract": {
+      "type": "object",
+      "description": "契约自描述（版本化，语言无关）。",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "const": "lume-agent-evidence" },
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" }
+      }
+    },
+    "source": {
+      "type": "string",
+      "description": "程序原文（字符串）；校验器可独立重算 sha256(source) 与 chain.source_sha256 比对（CH-1）。"
+    },
+    "agent": {
+      "type": "object",
+      "required": ["agent_id", "task", "model"],
+      "properties": {
+        "agent_id": { "type": "string" },
+        "agent_version": { "type": "string" },
+        "identity": { "type": "object" },
+        "task": { "type": "string" },
+        "model": { "type": "string" },
+        "planning": { "type": "array", "items": { "type": "string" } },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["seq", "name", "permission", "authorized", "input_sha256", "output_sha256"],
+            "properties": {
+              "seq": { "type": "integer", "minimum": 1 },
+              "name": { "type": "string" },
+              "provider": { "type": "string" },
+              "provider_version": { "type": "string" },
+              "permission": { "type": "string" },
+              "authorized": { "type": "boolean" },
+              "scope": { "type": "string" },
+              "input": { "type": "object" },
+              "input_sha256": { "type": "string" },
+              "output_sha256": { "type": "string" },
+              "status": { "type": "string" },
+              "denial": { "type": "object" }
+            }
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "事件级证据：独立事件序列，支持线性链或 DAG（parent_event_ids 分支/合并）。",
+      "items": {
+        "type": "object",
+        "required": ["event_id", "sequence", "type", "input_hash", "output_hash", "timestamp", "data", "output"],
+        "properties": {
+          "event_id": { "type": "string" },
+          "parent_event_id": { "type": ["string", "null"] },
+          "parent_event_ids": { "type": "array", "items": { "type": "string" } },
+          "sequence": { "type": "integer", "minimum": 1 },
+          "type": {
+            "enum": ["planning", "tool_call", "codegen", "verify", "approval",
+                     "build", "execute", "recovery", "result"]
+          },
+          "input_hash": { "type": "string" },
+          "output_hash": { "type": "string" },
+          "timestamp": { "type": "integer" },
+          "data": { "type": "object" },
+          "output": { "type": "object" },
+          "signature": { "type": "string" }
+        }
+      }
+    },
+    "chain": {
+      "type": "object",
+      "required": ["source_sha256", "gate_verdict"],
+      "properties": {
+        "source_sha256": { "type": "string" },
+        "build_manifest_sha256": { "type": "string" },
+        "gate_verdict": { "type": "string" },
+        "execution_run_id": { "type": "string" },
+        "execution": { "type": "object" },
+        "recovery": { "type": "object" },
+        "agents": { "type": "object" }
+      }
+    },
+    "agents": {
+      "type": "array",
+      "description": "多 Agent 协作元数据（若存在）。",
+      "items": {
+        "type": "object",
+        "required": ["agent_id", "policy", "events"],
+        "properties": {
+          "agent_id": { "type": "string" },
+          "policy": { "type": "string" },
+          "events": { "type": "array", "items": { "type": "string" } },
+          "permission_isolation": { "type": "boolean" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "enforcement": { "type": "object" },
+    "data_source": { "type": "object" },
+    "input": { "type": "object" },
+    "output": { "type": "object" },
+    "build": { "type": "object" },
+    "runtime": { "type": "object" },
+    "dag": { "type": "object" },
+    "ran_at": { "type": "string" },
+    "signature": {
+      "type": "object",
+      "required": ["algo", "value", "signed_payload_sha"],
+      "properties": {
+        "algo": { "type": "string" },
+        "key_id": { "type": "string" },
+        "value": { "type": "string" },
+        "signed_payload_sha": { "type": "string" }
+      }
+    }
+  }
+}

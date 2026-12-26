@@ -150,6 +150,27 @@ planning (agent-001 root)
   planning+verify / execute isolated / chain records 2 agents with distinct policies.
 - `make demo-multi` / the web "multi-agent collaboration" scenario.
 
+### Cross-language contract (P2 implementation)
+
+The chain invariant and the `/evidence` pattern are **language-agnostic**, but the current
+implementation is a single-language stack (lume-core). P2 moves "cross-language" from design
+to implementation — **contract-first + a reference adapter proving the contract is satisfiable**:
+
+- **Contract layer** (language-agnostic): `contracts/evidence.schema.json` (evidence contract,
+  draft-07, with `contract`/`source` self-description) + `contracts/chain-invariants.md`
+  (EV-*/CH-*/AG-*/PO-*/HT-*/RC-* invariant list).
+- **Contract verifier**: `contracts/verify-contract.py` recomputes sha256 + checks the invariants
+  — it **trusts no language implementation**.
+- **Reference adapter**: `adapters/js/reference-adapter.mjs` (Node/JS, **zero-dependency,
+  non-lume-core stack**) — a minimal data-analysis DSL's gate (Node structural check) + runtime
+  + evidence collection, producing **contract-consistent** evidence.
+- **Cross-stack agreement**: the existing lume-stack evidence also carries `contract` + `source`
+  (program source, independently recomputable) — `make contract` verifies **the JS adapter and
+  the lume stack produce the same contract**, the contract verifier recomputes everything green;
+  changing one byte (`source_sha256`) → **contract breaks**.
+- Corresponds to `docs/design-p2.md` §2; Attestation (L2) remains a design (needs hardware /
+  signing-service decision).
+
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
@@ -252,6 +273,9 @@ make demo-retry
 # Multi-agent collaboration (real independent review + permission isolation + merge)
 make demo-multi
 
+# P2 contract: reference adapter (Node) -> contract-consistent evidence -> verify-contract recomputes
+make contract
+
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm
 
@@ -336,6 +360,8 @@ lume-verified-agent/
 │   └── verify-chain.sh     # ⑤ recompute hashes / tamper detection
 ├── docs/ARCHITECTURE.md    # data-flow diagram + chain invariant + honest scope
 ├── docs/design-p2.md       # P2 design: cross-language Verification Adapter + Execution Attestation (design, not impl)
+├── contracts/              # P2 contract layer (language-agnostic): evidence.schema.json + chain-invariants.md + verify-contract.py
+├── adapters/js/            # P2 reference adapter (Node/JS, non-lume-core stack): reference-adapter.mjs
 ├── server/
 │   ├── demo_server.py      # interactive web backend (/api/run, /api/evidence, /api/tasks)
 │   └── index.html          # frontend: task input + 7-stage live pipeline + evidence viewer

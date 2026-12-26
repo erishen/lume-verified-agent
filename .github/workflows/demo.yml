@@ -258,3 +258,28 @@ jobs:
           PY
           grep -q "ok   agents" /tmp/multi-run.log && echo "OK: verify-chain validated multi-agent"
           grep -q "ok   events.dag" /tmp/multi-run.log && echo "OK: verify-chain validated the real DAG"
+
+      - name: P2 contract (reference adapter + cross-stack verification)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          make demo >/dev/null 2>&1 || { echo "::error::demo failed"; exit 1; }
+          # ① 参考 adapter（Node/JS，非 lume-core 栈）产出契约一致 evidence → 契约校验器独立重算
+          node adapters/js/reference-adapter.mjs -o build/js-evidence.json
+          python3 contracts/verify-contract.py build/js-evidence.json || { echo "::error::JS adapter evidence failed contract"; exit 1; }
+          # ② 现有 lume 栈 evidence 也满足同一契约（跨栈互认）
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::lume evidence failed contract"; exit 1; }
+          echo "OK: P2 contract — JS reference adapter + lume stack both satisfy the language-agnostic contract"
+          # ③ 篡改：改一个字节应断契约
+          cp "$EV" /tmp/ev-tamper.json
+          python3 - <<'PY'
+          import json
+          e=json.load(open("/tmp/ev-tamper.json"))
+          e["chain"]["source_sha256"]="0"*64
+          json.dump(e,open("/tmp/ev-tamper.json","w"))
+          PY
+          if python3 contracts/verify-contract.py /tmp/ev-tamper.json | grep -q "CONTRACT BROKEN"; then
+            echo "OK: contract tamper-evident (source_sha256 change -> BROKEN)"
+          else
+            echo "::error::tamper should break the contract"; exit 1
+          fi

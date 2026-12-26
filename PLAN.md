@@ -106,6 +106,7 @@ agent.chain =
 | 人工审批（HITL 绑定） | `LUME_APPROVAL_REQUIRED=1` → 真实 approval 事件绑定 `run_id + event_id + input_hash`（approves/task_hash/params_hash）；`LUME_APPROVAL_TAMPER=1` 演示审批后参数替换 → `appr.params` 断链；`make demo-approval` / `demo-approval-tamper` | `run-verified.sh` + `verify-chain.sh` |
 | 失败恢复（真实重试 + 检查点） | `LUME_RETRY_DEMO=1` → execute#1 failed → recovery（retry_of + resume_from 检查点=build）→ execute#2 重试成功 → result intact-after-recovery；verify-chain 校验原始/重试区分 + 检查点 + 恢复成功；`make demo-retry` | `run-verified.sh` + `verify-chain.sh` |
 | 多 Agent 协作（真实） | `LUME_MULTI_AGENT=1` → Agent A 主链 + Agent B 独立复核（真实 gate）+ 权限隔离（allow-verify-only 不继承 execute）+ result 多 parent 汇聚；`evidence.dag.synthetic=false`（真实事件 DAG）；verify-chain 校验根/汇聚/隔离；`make demo-multi` | `run-verified.sh` + `verify-chain.sh` |
+| 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `adapters/js/reference-adapter.mjs`（Node/JS 参考 adapter，**非 lume-core 栈**）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 JS 与 lume 栈产出**同一契约**、契约校验器全绿、篡改断契约 | `contracts/` + `adapters/js/` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -156,12 +157,15 @@ agent.chain =
   （L0 tamper-evident → L1 HMAC → L2 attested：Signing Oracle / TEE quote）。
 - **E. 跨语言**：链条不变量与 `/evidence` 范式**与语言无关**；跨 Python/TS/Rust 或
   Claude Code/Codex 需各自实现验证 gate + 执行环境 + 证据采集适配器（非直接复用 Lume 验证）。
-  **设计见 `docs/design-p2.md` §2**（契约先行：`contracts/evidence.schema.json` +
-  `chain-invariants.md`，各语言 adapter 产出契约一致 evidence，`verify-chain` 语言无关重算）。
+  **契约 + 参考 adapter 已实现**（见 §5）：`contracts/evidence.schema.json` +
+  `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）
+  + `adapters/js/reference-adapter.mjs`（Node/JS 参考 adapter，**非 lume-core 栈**）——
+  `make contract` 验证 JS adapter 与 lume 栈**产出同一契约**，契约校验器独立重算全绿；
+  篡改 → 断契约。待进一步：TS/Rust adapter、`verify-chain` 与 `verify-contract` 归一。
 
-> **P2 设计文档**：`docs/design-p2.md` 已产出——跨语言 Verification Adapter（契约先行 +
-> 各语言适配器）+ Execution Attestation（L0→L1→L2 强度分层：Signing Oracle / TEE quote）。
-> 均为**设计**（不改变行为），实现需另行决策（见 `docs/design-p2.md` §6）。
+> **P2 进度**：设计文档 `docs/design-p2.md`（跨语言 Adapter + Attestation）；**跨语言契约已实现**
+> （§5 E：`contracts/` + `adapters/js/reference-adapter.mjs`，`make contract` 全绿）——设计从「契约层」
+> 走向「参考 adapter 验证契约可满足」。Attestation（L2）仍为设计，需硬件/签名服务决策。
 
 > 定位：**Reference Implementation / Verifiable Agent Execution Architecture**，
 > 非生产级平台。不宣称「业务正确性证明」或「形式化验证」。

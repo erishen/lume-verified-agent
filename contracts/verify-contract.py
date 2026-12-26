@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""verify-contract — 语言无关契约校验器（P2 跨语言 Verification Adapter 的校验层）。
+
+只消费契约（contracts/evidence.schema.json + chain-invariants.md 所述不变量）与
+任意语言/宿主 adapter 产出的 evidence JSON，独立重算 sha256 并校验不变量——
+不信任任何语言实现细节。参考 docs/design-p2.md §2。
+
+用法:
+    python3 contracts/verify-contract.py <evidence.json>
+
+返回 0 = 契约满足（CONTRACT INTACT），1 = 违反（CONTRACT BROKEN）。
+"""
+import json, sys, hashlib, os
+
+def sha(o):
+    # 契约 canonical：sort_keys + 紧凑分隔符（",", ":"）——跨语言可复刻（JS JSON.stringify 对齐）。
+    s = o if isinstance(o, str) else json.dumps(o, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+def ev_hash(o):
+    # 与现有 lume verify-chain 的事件哈希定义一致：data/output 的 canonical sha256
+    return sha(o)
+
+def main(evf):
+    e = json.load(open(evf))
+    ok = True
+    def chk(cond, name, msg=""):
+        nonlocal ok
+        print(("  ok   " if cond else "  FAIL ") + name + ("  " + msg if msg else ""))
+        if not cond: ok = False
+        return cond
+
+    # 结构：契约自描述 + 必备字段
+    c = e.get("contract", {})
+    chk(c.get("name") == "lume-agent-evidence", "contract.name", "must be lume-agent-evidence")
+    chk(bool(c.get("version")), "contract.version", "versioned (%s)" % c.get("version"))
+    chk(isinstance(e.get("agent"), dict) and e["agent"].get("agent_id"), "agent.id", "agent present")
+    evs = e.get("events", [])
+    chk(isinstance(evs, list) and len(evs) >= 2, "events.present", "%d events" % len(evs))
+
+    # EV-1 unique / sequence monotonic
+    seen = set(); seq_ok = True; prev = 0
+    for ev in evs:
+        eid = ev.get("event_id"); s = ev.get("sequence", 0)
+        if eid in seen: seq_ok = False
+        seen.add(eid)
+        if s <= prev: seq_ok = False
+        prev = s
+    chk(seq_ok and len(seen) == len(evs), "events.unique", "event_id unique & sequence monotonic")
+
+    # EV-5 hash：每事件 input_hash/output_hash = sha256(data)/sha256(output)
+    hash_ok = True; bad = []
+    for ev in evs:
+        if ev.get("input_hash") != ev_hash(ev.get("data")): hash_ok = False; bad.append("in:"+str(ev.get("type")))
+        if ev.get("output_hash") != ev_hash(ev.get("output")): hash_ok = False; bad.append("out:"+str(ev.get("type")))
+    chk(hash_ok, "events.hash", "every event input_hash/output_hash recomputed" + ("" if hash_ok else " bad="+",".join(bad[:4])))
+
+    # EV-2/EV-3/EV-4 线性 vs DAG
+    ids = {ev.get("event_id") for ev in evs}
+    dag = any(ev.get("parent_event_ids") for ev in evs) or bool(e.get("agents"))
+    if dag:
+        chk(all(p in ids for ev in evs for p in ev.get("parent_event_ids", [])), "events.dag.parents",
+            "every parent_event_ids reference exists")
+        roots = [ev for ev in evs if not ev.get("parent_event_ids") and not ev.get("parent_event_id")]
+        chk(len(roots) == 1 and roots[0].get("type") == "planning", "events.root", "single root (planning)")
+        res = [ev for ev in evs if ev.get("type") == "result"]
+        chk(len(res) == 1 and res[0].get("output", {}).get("merged") is True, "events.merge",
+            "single result sink (merged)")
+    else:
+        chk(all(ev.get("parent_event_id") in (None,) or ev.get("parent_event_id") in ids for ev in evs),
+            "events.parent", "parent_event_id chain")
+        roots = [ev for ev in evs if ev.get("parent_event_id") is None]
+        chk(len(roots) == 1 and roots[0].get("type") == "planning", "events.root", "single root (planning)")
+        res = [ev for ev in evs if ev.get("type") == "result"]
+        chk(len(res) == 1, "events.merge", "single result")
+
+    # EV-6 order：planning 首、result 尾、verify 在 build 前、execute 在 build 后
+    order_ok = evs[0].get("type") == "planning" and evs[-1].get("type") == "result"
+    order_ok &= evs.index([ev for ev in evs if ev.get("type")=="verify"][0]) < evs.index([ev for ev in evs if ev.get("type")=="build"][0])
+    execs = [ev for ev in evs if ev.get("type") == "execute"]
+    if execs: order_ok &= evs.index(execs[0]) > evs.index([ev for ev in evs if ev.get("type")=="build"][0])
+    chk(order_ok, "events.order", "planning first, result last, verify before build, execute after build")
+
+    # CH-1 source：能独立重算才比
+    src = e.get("source")
+    chk(bool(e.get("chain", {}).get("source_sha256")), "chain.source", "source_sha256 present")
+    if src and e.get("chain", {}).get("source_sha256"):
+        chk(e["chain"]["source_sha256"] == sha(src), "chain.source.recompute",
+            "sha256(source) == chain.source_sha256" + ("" if e["chain"]["source_sha256"]==sha(src) else " MISMATCH"))
+    # CH-2 gate：chain.gate_verdict == verify verdict
+    ver = [ev for ev in evs if ev.get("type") == "verify"]
+    if ver:
+        vv = ver[0].get("output", {}).get("verdict") or ver[0].get("output", {}).get("gate_verdict")
+        chk(e.get("chain", {}).get("gate_verdict") == vv, "chain.gate",
+            "gate_verdict matches verify event (%s)" % vv)
+    # CH-3 run
+    chk(bool(e.get("chain", {}).get("execution_run_id")), "chain.run", "execution_run_id bound")
+
+    # AG-* 多 Agent（若存在）
+    ags = e.get("agents") or []
+    if ags:
+        a = ags[0]
+        chk(a.get("agent_id") == "lume-agent-002", "agents.present", "second agent recorded")
+        chk(a.get("policy") == "allow-verify-only", "agents.policy", "agent-002 does not inherit execute")
+        ev002 = [ev for ev in evs if ev.get("data", {}).get("agent_id") == "lume-agent-002"]
+        chk(any(ev.get("type") == "planning" for ev in ev002), "agents.branch", "independent planning branch")
+        chk(any(ev.get("type") == "verify" for ev in ev002), "agents.verify", "independent verify")
+        exb = [ev for ev in ev002 if ev.get("type") == "execute"]
+        chk(exb and exb[0].get("output", {}).get("intercepted") is True, "agents.isolation",
+            "agent-002 execute intercepted (permission isolation)")
+
+    # PO-1 授权拦截（若启用）
+    enf = e.get("enforcement") or {}
+    if enf.get("decisions"):
+        denied = [d for d in enf["decisions"] if not d.get("authorized")]
+        if denied:
+            chk(all(str(d.get("decision", "")).startswith("DENY") or d.get("status") == "denied" or d.get("denial") for d in denied),
+                "policy.enforcement", "unauthorized calls denied before execution")
+    # HT-1 审批绑定（若存在 approval）
+    apps = [ev for ev in evs if ev.get("type") == "approval"]
+    if apps:
+        ad = apps[0].get("data", {})
+        ver_ids = {ev["event_id"] for ev in evs if ev.get("type") == "verify"}
+        chk(ad.get("run_id") == e.get("chain", {}).get("execution_run_id"), "appr.run_id", "bound to run")
+        chk(ad.get("approves") in ver_ids, "appr.event", "approves a real verify event")
+        chk(bool(ad.get("task_hash")) and bool(ad.get("params_hash")), "appr.input_hash",
+            "binds task_hash + params_hash (input_hash)")
+    # RC-1 失败恢复（若存在 recovery）
+    recs = [ev for ev in evs if ev.get("type") == "recovery"]
+    if recs:
+        rd = recs[0].get("data", {})
+        execs = [ev for ev in evs if ev.get("type") == "execute"]
+        failed = [ev for ev in execs if ev.get("output", {}).get("status") == "failed"]
+        retried = [ev for ev in execs if ev.get("output", {}).get("status") == "ok" and ev.get("output", {}).get("retry_of")]
+        chk(len(failed) >= 1 and len(retried) >= 1, "recov.distinct", "original failed + retry distinct")
+        chk(retried and rd.get("retry_of") == failed[0].get("event_id"), "recov.link", "retry_of links original")
+        chk(bool(rd.get("resume_from")), "recov.checkpoint", "resume_from last good event")
+        chk(retried and retried[0].get("output", {}).get("exit") == 0, "recov.success", "retry exit 0")
+
+    print("CONTRACT INTACT — evidence satisfies the language-agnostic contract" if ok
+          else "CONTRACT BROKEN at one or more invariants")
+    return 0 if ok else 1
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "evidence.json"))

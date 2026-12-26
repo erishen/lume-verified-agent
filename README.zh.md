@@ -129,6 +129,21 @@ planning (agent-001 根)
   chain 记录 2 agent + 不同 policy。
 - `make demo-multi` / Web「多 Agent 协作」场景。
 
+### 跨语言契约（P2 实现）
+
+链条不变量与 `/evidence` 范式**语言无关**，但当前实现是单语言栈（lume-core）。P2 把「跨语言」
+从设计走向实现——**契约先行 + 参考 adapter 验证契约可满足**：
+
+- **契约层**（语言无关）：`contracts/evidence.schema.json`（证据契约，draft-07，含
+  `contract`/`source` 自描述）+ `contracts/chain-invariants.md`（EV-*/CH-*/AG-*/PO-*/HT-*/RC-* 不变量清单）。
+- **契约校验器**：`contracts/verify-contract.py` 独立重算 sha256 + 校验不变量——**不信任任何语言实现**。
+- **参考 adapter**：`adapters/js/reference-adapter.mjs`（Node/JS，**零依赖、非 lume-core 栈**）——
+  实现极简数据分析 DSL 的 gate（Node 结构校验）+ runtime + evidence 采集，产出**契约一致** evidence。
+- **跨栈互认**：现有 lume 栈 evidence 也带 `contract` + `source`（程序原文，可独立重算）——
+  `make contract` 验证 **JS adapter 与 lume 栈产出同一契约**，契约校验器独立重算全绿；
+  篡改一字节（`source_sha256`）→ **断契约**。
+- 对应设计 `docs/design-p2.md` §2；Attestation（L2）仍为设计（需硬件/签名服务决策）。
+
 ## 事件级 Evidence
 
 把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
@@ -212,6 +227,9 @@ make demo-retry
 # 多 Agent 协作（真实独立复核 + 权限隔离 + 合并）
 make demo-multi
 
+# P2 契约：参考 adapter（Node）→ 契约一致 evidence → verify-contract 独立重算
+make contract
+
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm
 
@@ -283,6 +301,8 @@ lume-verified-agent/
 │   └── verify-chain.sh     # ⑤ 重算哈希验链 / 篡改检测
 ├── docs/ARCHITECTURE.md    # 数据流图 + 链条不变量 + 诚实口径
 ├── docs/design-p2.md       # P2 设计：跨语言 Verification Adapter + Execution Attestation（设计，非实现）
+├── contracts/              # P2 契约层（语言无关）：evidence.schema.json + chain-invariants.md + verify-contract.py
+├── adapters/js/            # P2 参考 adapter（Node/JS，非 lume-core 栈）：reference-adapter.mjs
 ├── server/
 │   ├── demo_server.py      # 可交互 Web 后端（/api/run、/api/evidence、/api/tasks）
 │   └── index.html          # 前端：任务输入 + 7 阶段实时流水线 + Evidence 查看

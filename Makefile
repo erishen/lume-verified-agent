@@ -7,6 +7,7 @@
 #   make demo-approval-tamper  # params swapped after approval -> appr.params breaks
 #   make demo-retry         # failure recovery: execute fails -> recovery -> retry succeeds
 #   make demo-multi         # multi-agent: real independent review + permission isolation + merge
+#   make contract           # P2: reference adapter (Node) -> contract-consistent evidence -> verify-contract
 #   make demo-reject     # must-reject path (counter-example fed back)
 #   make demo-tamper     # chain-break detection
 SHELL := /bin/bash
@@ -14,7 +15,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -65,6 +66,15 @@ demo-retry:
 demo-multi:
 	@echo "multi-agent: agent-001 primary chain + agent-002 independent review + result merge + permission isolation"
 	@LUME_MULTI_AGENT=1 bash $(S)/agent-run.sh
+
+# P2 契约：参考 adapter（Node/JS，非 lume-core 栈）产出契约一致 evidence → 契约校验器独立重算
+# + 现有 lume 栈 evidence 也满足同一契约（跨栈互认）。
+contract:
+	@echo "P2 contract: reference adapter (Node/JS) produces contract-consistent evidence -> verify-contract recomputes"
+	@node adapters/js/reference-adapter.mjs -o build/js-evidence.json >/dev/null
+	@python3 contracts/verify-contract.py build/js-evidence.json
+	@echo "  ... and the lume stack evidence satisfies the same contract (cross-stack)"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 
 web:
 	@python3 $(HERE)server/demo_server.py --port $(if $(PORT),$(PORT),8787)

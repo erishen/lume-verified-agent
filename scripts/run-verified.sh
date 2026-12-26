@@ -128,7 +128,9 @@ for tc in tool_calls:
 # 失败恢复（事件推进到失败点）、人工审批。
 key0 = os.environ.get("LUME_EVIDENCE_KEY")
 def ev_hash(o):
-    return hashlib.sha256(json.dumps(o, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    # 契约 canonical：sort_keys + 紧凑分隔符（",",":"）——与 contracts/verify-contract.py、
+    # adapters/js/reference-adapter.mjs 的 canon 对齐，跨语言可复刻。
+    return hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
 events = []
 _parent = None
 _seq = 0
@@ -271,6 +273,8 @@ if multi:
                        "merged_result": main_result["event_id"]}
 evidence = {
     "schema": "lume-agent-evidence/3",
+    "contract": {"name": "lume-agent-evidence", "version": "1.0"},  # P2 契约自描述（语言无关）
+    "source": open(prog).read(),                                     # P2 契约：程序原文（供独立重算 CH-1）
     "run_id": run_id,
     "execution_version": "v1",
     "program": {"path": rel, "sha256": prog_sha},
