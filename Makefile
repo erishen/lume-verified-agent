@@ -7,7 +7,7 @@
 #   make demo-approval-tamper  # params swapped after approval -> appr.params breaks
 #   make demo-retry         # failure recovery: execute fails -> recovery -> retry succeeds
 #   make demo-multi         # multi-agent: real independent review + permission isolation + merge
-#   make contract           # P2: reference adapters (Node + Rust) -> contract-consistent evidence -> verify-contract
+#   make contract           # P2: reference adapters (Node + TS + Rust) -> contract-consistent evidence -> verify-contract
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
 #   make demo-tamper     # chain-break detection
@@ -68,16 +68,18 @@ demo-multi:
 	@echo "multi-agent: agent-001 primary chain + agent-002 independent review + result merge + permission isolation"
 	@LUME_MULTI_AGENT=1 bash $(S)/agent-run.sh
 
-# P2 契约：三个参考栈（Node/JS + Rust，均非 lume-core 栈）产出契约一致 evidence → 契约校验器独立重算
-# + 现有 lume 栈 evidence 也满足同一契约（跨栈互认：Python/JS/Rust 三栈）。
+# P2 契约：三个参考栈（Node/JS + TypeScript + Rust，均非 lume-core 栈）产出契约一致 evidence
+# → 契约校验器独立重算；+ 现有 lume 栈 evidence 也满足同一契约（跨栈互认：Python/JS/TS/Rust 四栈）。
 contract:
-	@echo "P2 contract: reference adapters (Node/JS + Rust, non-lume-core) produce contract-consistent evidence -> verify-contract recomputes"
+	@echo "P2 contract: reference adapters (Node/JS + TS + Rust, non-lume-core) produce contract-consistent evidence -> verify-contract recomputes"
 	@node adapters/js/reference-adapter.mjs -o build/js-evidence.json >/dev/null
 	@python3 contracts/verify-contract.py build/js-evidence.json | tail -1
+	@node adapters/ts/reference-adapter.mts -o build/ts-evidence.json >/dev/null
+	@python3 contracts/verify-contract.py build/ts-evidence.json | tail -1
 	@(cd adapters/rust && cargo build --release >/dev/null 2>&1)
 	@./adapters/rust/target/release/reference-adapter-rust -o build/rust-evidence.json >/dev/null
 	@python3 contracts/verify-contract.py build/rust-evidence.json | tail -1
-	@echo "  ... and the lume stack evidence satisfies the same contract (cross-stack: Python/JS/Rust)"
+	@echo "  ... and the lume stack evidence satisfies the same contract (cross-stack: Python/JS/TS/Rust)"
 	@[ -n "$$(ls -t evidence/*.json 2>/dev/null)" ] || bash $(S)/agent-run.sh >/dev/null 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 

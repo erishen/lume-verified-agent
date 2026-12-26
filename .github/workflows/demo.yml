@@ -266,7 +266,11 @@ jobs:
           # ① 参考 adapter（Node/JS，非 lume-core 栈）产出契约一致 evidence → 契约校验器独立重算
           node adapters/js/reference-adapter.mjs -o build/js-evidence.json
           python3 contracts/verify-contract.py build/js-evidence.json || { echo "::error::JS adapter evidence failed contract"; exit 1; }
-          # ①b 参考 adapter（Rust，非 lume-core 栈）也产出契约一致 evidence → 契约校验器独立重算
+          # ①b 参考 adapter（TypeScript，Node 原生 type-stripping 跑，非 lume-core 栈）也产出契约一致 evidence
+          node adapters/ts/reference-adapter.mts -o build/ts-evidence.json
+          python3 contracts/verify-contract.py build/ts-evidence.json || { echo "::error::TS adapter evidence failed contract"; exit 1; }
+          echo "OK: TS reference adapter satisfies the contract"
+          # ①c 参考 adapter（Rust，非 lume-core 栈）也产出契约一致 evidence → 契约校验器独立重算
           (cd adapters/rust && cargo build --release >/dev/null 2>&1) || { echo "::error::rust build failed"; exit 1; }
           ./adapters/rust/target/release/reference-adapter-rust -o build/rust-evidence.json >/dev/null
           python3 contracts/verify-contract.py build/rust-evidence.json || { echo "::error::Rust adapter evidence failed contract"; exit 1; }

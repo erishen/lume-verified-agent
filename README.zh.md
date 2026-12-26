@@ -139,9 +139,11 @@ planning (agent-001 根)
 - **契约校验器**：`contracts/verify-contract.py` 独立重算 sha256 + 校验不变量——**不信任任何语言实现**。
 - **参考 adapter**：`adapters/js/reference-adapter.mjs`（Node/JS，**零依赖、非 lume-core 栈**）——
   实现极简数据分析 DSL 的 gate（Node 结构校验）+ runtime + evidence 采集，产出**契约一致** evidence；
+  **`adapters/ts/reference-adapter.mts`（TypeScript 参考 adapter，Node 24 原生 type-stripping 跑，非 lume-core 栈）**
+  ——类型化实现 `VerificationAdapter` 接口契约（gate/runtime/evidence）；
   **`adapters/rust/`（Rust 参考 adapter，非 lume-core 栈）**——同样产出契约一致 evidence。
 - **跨栈互认**：现有 lume 栈 evidence 也带 `contract` + `source`（程序原文，可独立重算）——
-  `make contract` 验证 **JS / Rust / lume 三栈产出同一契约**，契约校验器独立重算全绿；
+  `make contract` 验证 **JS / TS / Rust / lume 四栈产出同一契约**，契约校验器独立重算全绿；
   篡改一字节（`source_sha256`）→ **断契约**。
 - 对应设计 `docs/design-p2.md` §2；Attestation（L2）仍为设计（需硬件/签名服务决策）。
 
@@ -245,7 +247,7 @@ make demo-retry
 # 多 Agent 协作（真实独立复核 + 权限隔离 + 合并）
 make demo-multi
 
-# P2 契约：参考 adapters（Node + Rust）→ 契约一致 evidence → verify-contract 独立重算
+# P2 契约：参考 adapters（Node + TS + Rust）→ 契约一致 evidence → verify-contract 独立重算
 make contract
 
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
@@ -324,6 +326,7 @@ lume-verified-agent/
 ├── docs/design-p2.md       # P2 设计：跨语言 Verification Adapter + Execution Attestation（设计，非实现）
 ├── contracts/              # P2 契约层（语言无关）：evidence.schema.json + chain-invariants.md + verify-contract.py
 ├── adapters/js/            # P2 参考 adapter（Node/JS，非 lume-core 栈）：reference-adapter.mjs
+├── adapters/ts/            # P2 参考 adapter（TypeScript，Node 原生 type-stripping）：reference-adapter.mts
 ├── adapters/rust/          # P2 参考 adapter（Rust，非 lume-core 栈）：Cargo 项目（gate+runtime+evidence）
 ├── attestation/            # P2 Attestation（L2）：keygen + signing-oracle（私钥隔离）+ verify-attestation
 ├── server/
