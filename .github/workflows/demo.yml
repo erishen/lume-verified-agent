@@ -299,6 +299,12 @@ jobs:
           node contracts/fuzz-contract.mjs 100 || { echo "::error::fuzz-contract failed"; exit 1; }
           echo "OK: cross-stack contract property test (js/ts/rust canonical + source_sha256 + gate_verdict + contract)"
 
+      - name: P2 Host agent real integration (real tool_calls)
+        run: |
+          node adapters/host/host-adapter.mjs -o build/host-evidence.json || { echo "::error::host adapter failed"; exit 1; }
+          python3 contracts/verify-contract.py build/host-evidence.json | grep -q "CONTRACT INTACT" || { echo "::error::host evidence failed contract"; exit 1; }
+          echo "OK: host agent real tool_calls -> contract-consistent evidence (third-party verifiable)"
+
       - name: P2 Attestation (signing-oracle, private key isolated)
         run: |
           make clean >/dev/null 2>&1 || true

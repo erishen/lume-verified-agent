@@ -167,7 +167,11 @@ to implementation — **contract-first + a reference adapter proving the contrac
   **`adapters/ts/reference-adapter.mts` (TypeScript reference adapter, run by Node 24 native
   type-stripping, non-lume-core stack)** — typed `VerificationAdapter` interface (gate/runtime/evidence);
   **`adapters/rust/` (Rust reference adapter, non-lume-core stack)** — also produces
-  contract-consistent evidence.
+  contract-consistent evidence;
+  **`adapters/host/host-adapter.mjs` (host-agent real integration, not a scripted replay)** — the host
+  uses **real tools** (read file / write program / run command) to complete the task, collecting **real
+  tool_calls** (`runtime.kind=host-agent`, `model=host-tools`) into a contract-consistent evidence —
+  a third party can independently verify the host's real activity (`make host-demo`).
 - **Cross-stack agreement**: the existing lume-stack evidence also carries `contract` + `source`
   (program source, independently recomputable) — `make contract` verifies **the JS / TS / Rust /
   lume four stacks produce the same contract**, the contract verifier recomputes everything green;
@@ -320,6 +324,9 @@ make contract
 # P2 contract property test: random programs fuzz three stacks (canonical/source_sha256/gate_verdict match + contract green)
 make fuzz-contract
 
+# P2 host-agent real integration: host real tools -> contract-consistent evidence -> verify-contract
+make host-demo
+
 # P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
 make demo-attest
 
@@ -414,6 +421,7 @@ lume-verified-agent/
 ├── adapters/js/            # P2 reference adapter (Node/JS, non-lume-core stack): reference-adapter.mjs
 ├── adapters/ts/            # P2 reference adapter (TypeScript, Node native type-stripping): reference-adapter.mts
 ├── adapters/rust/          # P2 reference adapter (Rust, non-lume-core stack): cargo project (gate+runtime+evidence)
+├── adapters/host/          # P2 host-agent real integration: host-adapter.mjs (real tools -> contract-consistent evidence)
 ├── attestation/            # P2 Attestation (L2): keygen + signing-oracle (private key isolated) + signing-oracle-server (HTTP key server-side) + oracle-client + verify-attestation
 ├── server/
 │   ├── demo_server.py      # interactive web backend (/api/run, /api/evidence, /api/tasks)
