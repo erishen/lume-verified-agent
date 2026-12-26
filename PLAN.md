@@ -106,7 +106,7 @@ agent.chain =
 | 人工审批（HITL 绑定） | `LUME_APPROVAL_REQUIRED=1` → 真实 approval 事件绑定 `run_id + event_id + input_hash`（approves/task_hash/params_hash）；`LUME_APPROVAL_TAMPER=1` 演示审批后参数替换 → `appr.params` 断链；`make demo-approval` / `demo-approval-tamper` | `run-verified.sh` + `verify-chain.sh` |
 | 失败恢复（真实重试 + 检查点） | `LUME_RETRY_DEMO=1` → execute#1 failed → recovery（retry_of + resume_from 检查点=build）→ execute#2 重试成功 → result intact-after-recovery；verify-chain 校验原始/重试区分 + 检查点 + 恢复成功；`make demo-retry` | `run-verified.sh` + `verify-chain.sh` |
 | 多 Agent 协作（真实） | `LUME_MULTI_AGENT=1` → Agent A 主链 + Agent B 独立复核（真实 gate）+ 权限隔离（allow-verify-only 不继承 execute）+ result 多 parent 汇聚；`evidence.dag.synthetic=false`（真实事件 DAG）；verify-chain 校验根/汇聚/隔离；`make demo-multi` | `run-verified.sh` + `verify-chain.sh` |
-| 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `adapters/js/reference-adapter.mjs`（Node/JS）+ `adapters/ts/reference-adapter.mts`（TypeScript）+ `adapters/rust/`（Rust，均**非 lume-core 栈**）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 **JS / TS / Rust / lume 四栈**产出**同一契约**、契约校验器全绿、篡改断契约 | `contracts/` + `adapters/js/` + `adapters/ts/` + `adapters/rust/` |
+| 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `contracts/fuzz-contract.mjs`（**属性测试**：随机程序 fuzz 三参考栈，canonical/source_sha256/gate_verdict 三栈字节一致 + 契约全绿）+ `adapters/js/reference-adapter.mjs`（Node/JS）+ `adapters/ts/reference-adapter.mts`（TypeScript）+ `adapters/rust/`（Rust，均**非 lume-core 栈**）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 **JS / TS / Rust / lume 四栈**产出**同一契约**、契约校验器全绿、篡改断契约；`make fuzz-contract` 属性测试全绿 | `contracts/` + `adapters/js/` + `adapters/ts/` + `adapters/rust/` |
 | Attestation（L2 签名预言机） | `LUME_ATTESTATION=1` → `attestation/keygen.mjs`（Ed25519 keypair，私钥 chmod 600）+ `attestation/signing-oracle.mjs`（**本地独立进程**持私钥，对 evidence canonical Ed25519 签名，附加 `evidence.attestation`）+ `attestation/signing-oracle-server.mjs`（**远端 HTTP 签名服务**，私钥只在服务端进程/文件，`POST /sign` + `GET /pubkey`）+ `attestation/oracle-client.mjs`（HTTP 客户端，只 POST evidence 收签名，**从不接触私钥**）+ `attestation/verify-attestation.mjs`（外部公钥独立验证 + 重算 signed_payload_sha）；篡改 → 断；`make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP） | `attestation/` + `run-verified.sh` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
@@ -170,7 +170,9 @@ agent.chain =
   篡改 → 断契约。**验证器职责已明确**：`verify-contract.py` 是**语言无关统一验证器**（对任意语言
   evidence 独立重算契约不变量，第三方唯一入口）；`verify-chain.sh` 是 **lume 栈上下文校验**
   （manifest / 程序文件 / tool_calls 追溯），二者互补而非重复——lume evidence 带 `contract`+`source`，
-  可同时被两者校验。
+  可同时被两者校验。**契约属性测试**（`make fuzz-contract`）：随机程序 fuzz 三参考栈，
+  canonical/source_sha256/gate_verdict 三栈字节一致 + 契约全绿——四栈互认从固定样例升级为
+  任意输入成立。
 
 > **P2 进度**：设计文档 `docs/design-p2.md`（跨语言 Adapter + Attestation）；**跨语言契约已实现**
 > （§5 E：`contracts/` + `adapters/js/` + `adapters/ts/` + `adapters/rust/`，`make contract` 四栈全绿）；

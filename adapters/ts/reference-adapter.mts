@@ -98,7 +98,7 @@ class ReferenceAdapter implements VerificationAdapter {
     const toolCalls: ToolCall[] = [
       { seq: 1, name: "read_data", provider: "ts-dsl", provider_version: "1.0", permission: "read",
         authorized: true, scope: "data/sample.json", input: { source: "sample" },
-        input_sha256: sha({ source: "sample" }), output_sha256: sha({ count: (program.data as number[]).length }) },
+        input_sha256: sha({ source: "sample" }), output_sha256: sha({ count: ((program.data as number[]) ?? []).length }) },
       { seq: 2, name: "generate_program", provider: "ts-dsl", provider_version: "1.0", permission: "write",
         authorized: true, scope: "program", input: { op: program.op },
         input_sha256: sha({ op: program.op }), output_sha256: sha({ program_sha256: progSha }) },

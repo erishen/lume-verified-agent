@@ -145,6 +145,12 @@ planning (agent-001 根)
 - **跨栈互认**：现有 lume 栈 evidence 也带 `contract` + `source`（程序原文，可独立重算）——
   `make contract` 验证 **JS / TS / Rust / lume 四栈产出同一契约**，契约校验器独立重算全绿；
   篡改一字节（`source_sha256`）→ **断契约**。
+- **契约属性测试**：`make fuzz-contract`（`contracts/fuzz-contract.mjs`）——随机程序 fuzz
+  **三参考栈**（JS/TS/Rust），断言任意输入下 `source`（canonical）/`source_sha256`/
+  `gate_verdict` 三栈**字节一致** + 契约全绿——把「四栈互认」从固定样例升级为**属性测试**
+  （契约 canonical 可复刻于多语言，任意输入成立）。非法程序（evil/未知 op/结构错误）同样
+  三栈一致拒绝（gate reject）+ 契约 INTACT。lume 栈（完整 agent 流程，输入模型不同）不参与
+  随机 fuzz，单独验契约一致。
 - 对应设计 `docs/design-p2.md` §2；Attestation（L2）仍为设计（需硬件/签名服务决策）。
 
 ### Attestation（L2 签名预言机，私钥隔离）
@@ -253,6 +259,9 @@ make demo-multi
 
 # P2 契约：参考 adapters（Node + TS + Rust）→ 契约一致 evidence → verify-contract 独立重算
 make contract
+
+# P2 契约属性测试：随机程序 fuzz 三栈（canonical/source_sha256/gate_verdict 一致 + 契约全绿）
+make fuzz-contract
 
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
 make demo-attest
