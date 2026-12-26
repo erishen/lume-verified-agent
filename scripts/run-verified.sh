@@ -394,4 +394,16 @@ print("  chain    :", "source(%s) -> build(%s) -> gate(%s) -> run(%s)" % (
     chain["source_sha256"][:12], chain["build_manifest_sha256"][:12],
     chain["gate_verdict"], chain["execution_run_id"]))
 PY
+# Attestation（L2，签名预言机方案 A）：私钥隔离——独立进程持有私钥，对 evidence
+# （去 signature/attestation 的 canonical）做 Ed25519 签名，附加 evidence.attestation。
+# 私钥从不出现在 agent-run/执行逻辑，只由预言机进程读取。L0/L1 默认；LUME_ATTESTATION=1 升级 L2。
+if [ "${LUME_ATTESTATION:-0}" = "1" ]; then
+  AK="${LUME_ATTEST_KEY:-$HERE/build/attest.key}"
+  if [ -f "$AK" ]; then
+    node "$HERE/attestation/signing-oracle.mjs" sign "$EV" --key "$AK" -o "$EV" >/dev/null 2>&1 \
+      && echo "  attested : Ed25519 signing-oracle attached (L2, private key isolated in oracle process)"
+  else
+    echo "  attested : SKIPPED (no $AK — run: node attestation/keygen.mjs)" >&2
+  fi
+fi
 echo "exit_code=$rc"

@@ -171,6 +171,28 @@ to implementation — **contract-first + a reference adapter proving the contrac
 - Corresponds to `docs/design-p2.md` §2; Attestation (L2) remains a design (needs hardware /
   signing-service decision).
 
+### Attestation (L2 signing-oracle, private key isolated)
+
+With `LUME_ATTESTATION=1`, evidence is upgraded from "tamper-detectable / origin-verifiable"
+to "**execution-environment provable**" — a **signing oracle** (scheme A, no TEE hardware)
+Ed25519-signs the evidence:
+
+- **Private-key isolation**: `attestation/keygen.mjs` generates a keypair (private key
+  `build/attest.key`, chmod 600); `attestation/signing-oracle.mjs` is a **separate process**
+  — the private key is read only inside that process/file, **never in the agent-run /
+  execution environment** (simulates a remote signing service).
+- **Signing**: Ed25519 over the evidence canonical (minus `signature`/`attestation`), written
+  to `evidence.attestation` (an **additive field; does not change `events[]`/`chain`**).
+- **Independent verification**: `attestation/verify-attestation.mjs` verifies against the
+  **external trusted public key** (`--pub`) and recomputes `signed_payload_sha` — a third
+  party can verify independently; the private key never appears.
+- **Tamper-evident**: changing any evidence field → `signed_payload_sha` MISMATCH + signature
+  INVALID → breaks.
+- Strength ladder: L0 tamper-evident (default) → L1 HMAC (`LUME_EVIDENCE_KEY`) → L2 attested
+  (this implementation); `make demo-attest`. Honest scope: local process/file isolation = a
+  **reference implementation**; true isolation needs a remote signing service / TEE
+  (`docs/design-p2.md` §3 scheme B remains a design).
+
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
@@ -276,6 +298,9 @@ make demo-multi
 # P2 contract: reference adapter (Node) -> contract-consistent evidence -> verify-contract recomputes
 make contract
 
+# P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
+make demo-attest
+
 # Real LLM generation (needs LLM_API_KEY + OpenAI-compatible endpoint)
 make demo-llm
 
@@ -362,6 +387,7 @@ lume-verified-agent/
 ├── docs/design-p2.md       # P2 design: cross-language Verification Adapter + Execution Attestation (design, not impl)
 ├── contracts/              # P2 contract layer (language-agnostic): evidence.schema.json + chain-invariants.md + verify-contract.py
 ├── adapters/js/            # P2 reference adapter (Node/JS, non-lume-core stack): reference-adapter.mjs
+├── attestation/            # P2 Attestation (L2): keygen + signing-oracle (private key isolated) + verify-attestation
 ├── server/
 │   ├── demo_server.py      # interactive web backend (/api/run, /api/evidence, /api/tasks)
 │   └── index.html          # frontend: task input + 7-stage live pipeline + evidence viewer

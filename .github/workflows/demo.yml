@@ -283,3 +283,28 @@ jobs:
           else
             echo "::error::tamper should break the contract"; exit 1
           fi
+
+      - name: P2 Attestation (signing-oracle, private key isolated)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          node attestation/keygen.mjs
+          LUME_ATTESTATION=1 bash scripts/agent-run.sh >/tmp/att-run.log 2>&1 || { echo "::error::attestation run failed"; cat /tmp/att-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          grep -q "attested" /tmp/att-run.log && echo "OK: run attached an attestation"
+          # ① 外部公钥独立验证（第三方可验）
+          node attestation/verify-attestation.mjs verify "$EV" --pub build/attest.pub || { echo "::error::attestation verify failed"; exit 1; }
+          # ② 篡改 → 断 attestation 验签（防篡改）
+          cp "$EV" /tmp/ev-att-tamper.json
+          python3 - <<'PY'
+          import json
+          e=json.load(open("/tmp/ev-att-tamper.json"))
+          e["chain"]["source_sha256"]="f"*64
+          json.dump(e,open("/tmp/ev-att-tamper.json","w"))
+          PY
+          if node attestation/verify-attestation.mjs verify /tmp/ev-att-tamper.json --pub build/attest.pub 2>&1 | grep -q "BROKEN"; then
+            echo "OK: attestation tamper-evident (tamper -> BROKEN)"
+          else
+            echo "::error::tamper should break attestation"; exit 1
+          fi
+          # ③ attestation 不影响链不变量
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" && echo "OK: contract still intact with attestation attached"

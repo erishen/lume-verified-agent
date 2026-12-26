@@ -8,6 +8,7 @@
 #   make demo-retry         # failure recovery: execute fails -> recovery -> retry succeeds
 #   make demo-multi         # multi-agent: real independent review + permission isolation + merge
 #   make contract           # P2: reference adapter (Node) -> contract-consistent evidence -> verify-contract
+#   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
 #   make demo-tamper     # chain-break detection
 SHELL := /bin/bash
@@ -15,7 +16,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract demo-attest demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -76,6 +77,14 @@ contract:
 	@echo "  ... and the lume stack evidence satisfies the same contract (cross-stack)"
 	@[ -n "$$(ls -t evidence/*.json 2>/dev/null)" ] || bash $(S)/agent-run.sh >/dev/null 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+
+# P2 Attestation（L2，签名预言机方案 A）：私钥隔离（预言机进程持私钥，Ed25519 签 evidence）
+# → 外部公钥独立验证（第三方可验）。LUME_ATTESTATION=1 升级 L0/L1 → L2。
+demo-attest:
+	@echo "P2 attestation: signing-oracle (Ed25519, private key isolated) signs evidence -> verify with external public key"
+	@[ -f build/attest.key ] || node attestation/keygen.mjs
+	@LUME_ATTESTATION=1 bash $(S)/agent-run.sh >/dev/null 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); node attestation/verify-attestation.mjs verify "$$EV" --pub build/attest.pub
 
 web:
 	@python3 $(HERE)server/demo_server.py --port $(if $(PORT),$(PORT),8787)

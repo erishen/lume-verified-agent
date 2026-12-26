@@ -107,6 +107,7 @@ agent.chain =
 | 失败恢复（真实重试 + 检查点） | `LUME_RETRY_DEMO=1` → execute#1 failed → recovery（retry_of + resume_from 检查点=build）→ execute#2 重试成功 → result intact-after-recovery；verify-chain 校验原始/重试区分 + 检查点 + 恢复成功；`make demo-retry` | `run-verified.sh` + `verify-chain.sh` |
 | 多 Agent 协作（真实） | `LUME_MULTI_AGENT=1` → Agent A 主链 + Agent B 独立复核（真实 gate）+ 权限隔离（allow-verify-only 不继承 execute）+ result 多 parent 汇聚；`evidence.dag.synthetic=false`（真实事件 DAG）；verify-chain 校验根/汇聚/隔离；`make demo-multi` | `run-verified.sh` + `verify-chain.sh` |
 | 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `adapters/js/reference-adapter.mjs`（Node/JS 参考 adapter，**非 lume-core 栈**）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 JS 与 lume 栈产出**同一契约**、契约校验器全绿、篡改断契约 | `contracts/` + `adapters/js/` |
+| Attestation（L2 签名预言机） | `LUME_ATTESTATION=1` → `attestation/keygen.mjs`（Ed25519 keypair，私钥 chmod 600）+ `attestation/signing-oracle.mjs`（独立进程持私钥，对 evidence canonical Ed25519 签名，附加 `evidence.attestation`）+ `attestation/verify-attestation.mjs`（外部公钥独立验证 + 重算 signed_payload_sha）；篡改 → 断；`make demo-attest` | `attestation/` + `run-verified.sh` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -153,8 +154,9 @@ agent.chain =
 - **D. 内容完整性 vs 来源可信性 vs 授权有效性 vs 执行环境证明**：当前 chain 是
   **tamper-evident**（sha256 重算，非签名）；`LUME_EVIDENCE_KEY` 时加 HMAC（来源认证，
   强度取决于 key 管理）。密钥与 runtime 同环境时不能防密钥窃取/环境攻破——需
-  Execution Attestation（如 TEE / 远端证明）才升级。**设计见 `docs/design-p2.md` §3**
-  （L0 tamper-evident → L1 HMAC → L2 attested：Signing Oracle / TEE quote）。
+  Execution Attestation。**L2 签名预言机已实现**（见 §5）：`LUME_ATTESTATION=1` →
+  `attestation/` Ed25519 签名预言机（私钥隔离，独立进程），`make demo-attest`；
+  TEE / 远端签名服务（真·私钥隔离）仍为设计（`docs/design-p2.md` §3 方案 B）。
 - **E. 跨语言**：链条不变量与 `/evidence` 范式**与语言无关**；跨 Python/TS/Rust 或
   Claude Code/Codex 需各自实现验证 gate + 执行环境 + 证据采集适配器（非直接复用 Lume 验证）。
   **契约 + 参考 adapter 已实现**（见 §5）：`contracts/evidence.schema.json` +
@@ -164,8 +166,9 @@ agent.chain =
   篡改 → 断契约。待进一步：TS/Rust adapter、`verify-chain` 与 `verify-contract` 归一。
 
 > **P2 进度**：设计文档 `docs/design-p2.md`（跨语言 Adapter + Attestation）；**跨语言契约已实现**
-> （§5 E：`contracts/` + `adapters/js/reference-adapter.mjs`，`make contract` 全绿）——设计从「契约层」
-> 走向「参考 adapter 验证契约可满足」。Attestation（L2）仍为设计，需硬件/签名服务决策。
+> （§5 E：`contracts/` + `adapters/js/reference-adapter.mjs`，`make contract` 全绿）；**Attestation L2
+> 签名预言机已实现**（§5：`attestation/` Ed25519 私钥隔离 + 外部公钥验证，`make demo-attest`）。
+> 真·私钥隔离（远端签名服务 / TEE）与第二个参考 adapter（TS/Rust）仍为后续。
 
 > 定位：**Reference Implementation / Verifiable Agent Execution Architecture**，
 > 非生产级平台。不宣称「业务正确性证明」或「形式化验证」。
