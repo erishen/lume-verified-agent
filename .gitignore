@@ -5,5 +5,9 @@
 # build artifacts
 build/
 evidence/
+# 数据摄取产物（ingest-data.mjs 可再生；raw/ 源数据入库）
+data/generated/
+data/versions/
+data/manifest.json
 *.log
 .DS_Store

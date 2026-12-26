@@ -31,6 +31,15 @@ def sha_file(p):
 def sha_json(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 rel = os.path.relpath(prog, os.path.dirname(os.path.dirname(prog)))
+# 外部数据源（评审 GitHub #2）：DATA_SOURCE_JSON 时用 manifest 版本指纹（path/version/sha256/schema/rows），
+# 否则回退 data/sample.lume（固定样例）。
+ds_env = os.environ.get("DATA_SOURCE_JSON")
+if ds_env:
+    data_source = json.loads(ds_env)
+else:
+    data_source = {"path": "data/sample.lume", "version": "v1",
+                   "sha256": sha_file(os.path.join(os.path.dirname(os.path.dirname(prog)), "data", "sample.lume"))}
+ds_path = data_source.get("path", "data/sample.lume")
 plan = {
     "schema": "lume-agent-plan/2",
     "agent": {
@@ -45,7 +54,7 @@ plan = {
     "model": model,  # 脚本回放 "scripted-replay"；--llm 时 LLM_MODEL（真实模型）
     "planning": [
         {"step": 1, "intent": "interpret user task", "action": task},
-        {"step": 2, "intent": "read data source", "action": "import data/sample.lume parallel arrays"},
+        {"step": 2, "intent": "read data source", "action": "import " + ds_path + " parallel arrays"},
         {"step": 3, "intent": "compute descriptive stats", "action": "count/total_units/mean_price"},
         {"step": 4, "intent": "aggregate by category", "action": "two-pass: unique categories + sum"},
         {"step": 5, "intent": "emit report", "action": "print rows/total_units/mean_price + per-category"},
@@ -55,8 +64,8 @@ plan = {
     # 在执行后计算并写入 evidence（plan 只声明「打算怎么做」）。
     "tool_calls": [
         {"seq": 1, "name": "read_data", "provider": "lume-core", "provider_version": "0.17.4",
-         "permission": "read", "authorized": True, "scope": "data/sample.lume",
-         "input": {"source": "data/sample.lume"}, "status": "ok"},
+         "permission": "read", "authorized": True, "scope": ds_path,
+         "input": {"source": ds_path}, "status": "ok"},
         {"seq": 2, "name": "generate_program", "provider": "agent-run.sh", "provider_version": "v1",
          "permission": "write", "authorized": True, "scope": rel,
          "input": {"target": rel, "task": task}, "status": "ok"},
@@ -67,8 +76,7 @@ plan = {
          "permission": "exec", "authorized": True, "scope": rel,
          "input": {"runtime": "lume-core-interp", "program": rel}, "status": "pending"},
     ],
-    "data_source": {"path": "data/sample.lume", "version": "v1",
-                    "sha256": sha_file(os.path.join(os.path.dirname(os.path.dirname(prog)), "data", "sample.lume"))},
+    "data_source": data_source,
     "generated_at": int(time.time()),
 }
 for tc in plan["tool_calls"]:

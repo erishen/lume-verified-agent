@@ -181,25 +181,6 @@ planning (agent-001 根)
 
 ## 事件级 Evidence
 
-- 强度分层：L0 tamper-evident（默认）→ L1 HMAC（`LUME_EVIDENCE_KEY`）→ L2 attested（本实现）；
-  `make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP）。诚实口径：本机进程/
-  文件隔离 = **参考实现**；真正跨机器 / 硬件级隔离需 TEE（`docs/design-p2.md` §3 方案 B 仍为设计）。
-
-## 独立 Evaluator（任务交付可验证）
-
-`make demo-eval` —— **把「执行过程可审计」推进到「任务交付可验证」**（评审战略建议核心）：
-
-- **预定义验收标准**：`evaluator/acceptance-criteria.json`（如 rows=5 / total_units=710 /
-  mean_price∈[100,200]），**独立于 Agent 决策**。
-- **独立 Evaluator**：`evaluator/evaluate.mjs`——**不信任 Agent 的 planning/tool_calls 判断**，
-  独立解析 `evidence.output.stdout` 的执行指标，对照验收标准判定，产出 `evidence.evaluation`
-  （附加字段，`verdict: accept|reject` + 逐项检查 + `evaluator: independent-evaluator`）。
-  `LUME_EVALUATE=1` 时 `run-verified.sh` 自动接入；第三方可独立重跑 evaluator 对比 verdict。
-- **反例 `make demo-eval-wrong-source`**：Agent 用**错误数据源**（`data/wrong-sample.lume`，
-  结构合法、gate pass）——链条**完整**（授权+工具调用+哈希+gate pass+execute ok，CONTRACT INTACT），
-  但独立 Evaluator 判定 **REJECT**（mean_price=899.5 超 [100,200]）——**完整 Evidence ≠ 正确 Agent**
-  （评审「决策正确性」：链条完整不等于任务正确）。
-
 把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
 
 ```
@@ -224,6 +205,42 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
 之间，回退到最后一个好事件并重试）、**汇聚**（`result` 多 parent 合并）。`verify-chain`
 校验 DAG 结构（node 唯一 / parent 引用存在 / 唯一根 / 唯一汇聚 / 合成标记）。Web 演示
 场景「多 Agent DAG」用 SVG 渲染此视图。
+
+## 独立 Evaluator（任务交付可验证）
+
+`make demo-eval` —— **把「执行过程可审计」推进到「任务交付可验证」**（评审战略建议核心）：
+
+- **预定义验收标准**：`evaluator/acceptance-criteria.json`（如 rows=5 / total_units=710 /
+  mean_price∈[100,200]），**独立于 Agent 决策**。
+- **独立 Evaluator**：`evaluator/evaluate.mjs`——**不信任 Agent 的 planning/tool_calls 判断**，
+  独立解析 `evidence.output.stdout` 的执行指标，对照验收标准判定，产出 `evidence.evaluation`
+  （附加字段，`verdict: accept|reject` + 逐项检查 + `evaluator: independent-evaluator`）。
+  `LUME_EVALUATE=1` 时 `run-verified.sh` 自动接入；第三方可独立重跑 evaluator 对比 verdict。
+- **反例 `make demo-eval-wrong-source`**：Agent 用**错误数据源**（`data/wrong-sample.lume`，
+  结构合法、gate pass）——链条**完整**（授权+工具调用+哈希+gate pass+execute ok，CONTRACT INTACT），
+  但独立 Evaluator 判定 **REJECT**（mean_price=899.5 超 [100,200]）——**完整 Evidence ≠ 正确 Agent**
+  （评审「决策正确性」：链条完整不等于任务正确）。
+
+## 数据输入边界：原生 CSV/JSON → Schema 自动识别 → 版本管理
+
+`make demo-external` —— **从固定样例走向真实业务数据**（评审 GitHub #2）：
+
+- **原生数据读取**：`scripts/ingest-data.mjs` 读**原生 CSV / JSON**（`data/raw/sales.csv` /
+  `data/raw/orders.json`），不依赖 lume 程序。
+- **Schema 自动识别**：按列值推断 `string` / `int` / `float`（如 `sales.csv` →
+  `product=string category=string price=float units=int`），归一化为 lume **平行数组模块**
+  （`data/generated/<name>.lume`，三后端一致表示；浮点字面量统一带小数点，保证 interp/text/llvm
+  逐字节一致）。
+- **独立聚合**：ingest 独立计算 `rows` / `total_units` / `mean_price`（`manifest.aggregates`），
+  不依赖 lume 程序——Evaluator 验收标准以此为据。
+- **数据源版本管理**：`version = sha256(source + schema)` 内容寻址；每次摄取写
+  `data/versions/<name>-<v>/` 快照（模块 + manifest），改原始数据 → version 变化 → 旧快照保留——
+  第三方可追溯「哪版数据跑出哪份结果」；`data_source` 带 `version` / `schema` / `rows` /
+  `source_sha256` / `module_sha256`。
+- **反例 `make demo-external-wrong-source`**：错误数据源（`orders.json`，4 行均值 244.125）
+  → 链条 INTACT 但独立 Evaluator REJECT（对照 sales 验收标准）——版本指纹不同（`b16bca24` vs
+  `448ced59`），可追溯数据源选错。
+- `make demo-external-version`：演示版本管理（改原始 CSV → version 变化 → 快照保留）。
 
 > **参考实现 / demo，非生产。** 不是业务正确性证明，也不是形式化验证——它表达的是
 > **在 AI Agent 生成代码之后，如何建立可信的执行与交付体系**（文章第四阶段「Verified Agent」）。
@@ -295,6 +312,15 @@ make demo-eval
 
 # Evaluator 反例：错误数据源 → 链条完整但 evaluator REJECT（完整 Evidence ≠ 正确 Agent）
 make demo-eval-wrong-source
+
+# 数据输入边界：原生 CSV/JSON → Schema 自动识别 → 版本管理 → 独立 Evaluator ACCEPT
+make demo-external
+
+# 数据输入反例：错误数据源（orders）→ 链条完整但 evaluator REJECT（版本指纹可追溯）
+make demo-external-wrong-source
+
+# 数据源版本管理：改原始 CSV → version 变化 → 快照保留
+make demo-external-version
 
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
 make demo-attest

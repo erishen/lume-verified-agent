@@ -1,0 +1,9 @@
+{
+  "criteria_id": "sales-external-v1",
+  "task": "describe external sales data (predefined acceptance criteria, independent of agent decisions)",
+  "checks": [
+    { "name": "rows", "op": "eq", "value": 10, "why": "sales.csv has 10 rows (independent ingest aggregate)" },
+    { "name": "total_units", "op": "eq", "value": 1265, "why": "sales.csv UNITS sum = 1265 (independent ingest aggregate)" },
+    { "name": "mean_price", "op": "range", "min": 100, "max": 200, "why": "sales.csv PRICES mean in [100,200] (independent ingest aggregate)" }
+  ]
+}
