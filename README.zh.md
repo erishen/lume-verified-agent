@@ -148,9 +148,11 @@ planning (agent-001 根)
 - **契约属性测试**：`make fuzz-contract`（`contracts/fuzz-contract.mjs`）——随机程序 fuzz
   **三参考栈**（JS/TS/Rust），断言任意输入下 `source`（canonical）/`source_sha256`/
   `gate_verdict` 三栈**字节一致** + 契约全绿——把「四栈互认」从固定样例升级为**属性测试**
-  （契约 canonical 可复刻于多语言，任意输入成立）。非法程序（evil/未知 op/结构错误）同样
-  三栈一致拒绝（gate reject）+ 契约 INTACT。lume 栈（完整 agent 流程，输入模型不同）不参与
-  随机 fuzz，单独验契约一致。
+  （契约 canonical 可复刻于多语言，任意输入成立）。非法程序**多形态**（evil / 未知 op /
+  data 缺失、空、含字符串/布尔/对象/嵌套、null、label 缺失、op 非字符串）同样三栈一致拒绝
+  （gate reject）+ 契约 INTACT；**attestation 抽样**（附加字段）→ 契约仍 INTACT +
+  verify-attestation OK（证明 attestation 不破坏契约）。lume 栈（完整 agent 流程，输入模型
+  不同）不参与随机 fuzz，单独验契约一致。
 - 对应设计 `docs/design-p2.md` §2；Attestation（L2）仍为设计（需硬件/签名服务决策）。
 
 ### Attestation（L2 签名预言机，私钥隔离）

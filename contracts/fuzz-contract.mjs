@@ -16,7 +16,7 @@
  *   exit 0 = 全部通过；1 = 有失败（打印失败程序）。
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,14 +34,21 @@ function canon(o) {
   return "{" + keys.map(k => JSON.stringify(k) + ":" + canon(o[k])).join(",") + "}";
 }
 
-// 随机程序：80% 合法 describe / 20% 非法（evil / unknown / data 缺失 / 空 data）
+// 随机程序：~70% 合法 describe / ~30% 非法（多种形态：evil / 未知 op / data 缺失、空、类型错乱、嵌套）
 function randProgram(i) {
-  if (i % 5 === 4) {
+  if (i % 10 >= 7) {
     const bads = [
-      { op: "evil", label: "e", data: [1, 2, 3] },          // 未验证代码（must-reject）
-      { op: "unknown", label: "e", data: [5, 6] },           // op 未知
-      { op: "describe", label: "e" },                        // data 缺失
-      { op: "describe", label: "e", data: [] },              // 空 data
+      { op: "evil", label: "e", data: [1, 2, 3] },            // 未验证代码（must-reject）
+      { op: "unknown", label: "e", data: [5, 6] },             // op 未知
+      { op: "describe", label: "e" },                          // data 缺失
+      { op: "describe", label: "e", data: [] },                // 空 data
+      { op: "describe", label: "e", data: ["x", 1] },          // data 含字符串
+      { op: "describe", label: "e", data: [true, 2] },         // data 含布尔
+      { op: "describe", label: "e", data: [{ a: 1 }, 3] },     // data 含对象
+      { op: "describe", label: "e", data: [1, [2, 3]] },       // data 嵌套数组
+      { op: "describe", label: "e", data: null },              // data null
+      { op: "describe", data: [1, 2] },                        // label 缺失
+      { op: 42, label: "e", data: [1] },                       // op 非字符串
     ];
     return bads[i % bads.length];
   }
@@ -82,6 +89,27 @@ for (let i = 0; i < N; i++) {
     const v = spawnSync("python3", [join(HERE, "contracts/verify-contract.py"), join(dir, `${k}.json`)], { encoding: "utf8" });
     if (!v.stdout.includes("CONTRACT INTACT")) ok2 = false;
   }
+  // 属性：attestation（附加字段）不破坏契约——对合法程序抽样签名 + 验签 + 契约仍 INTACT。
+  // 用本地签名预言机（若 build/attest.key 存在），验证「attestation 是附加字段」这一不变量。
+  if (ok2 && outs.js.chain.gate_verdict === "pass" && i % 5 === 0) {
+    const keyFile = join(HERE, "build/attest.key");
+    const pubFile = join(HERE, "build/attest.pub");
+    if (existsSync(keyFile) && existsSync(pubFile)) {
+      const jsFile = join(dir, "js.json");
+      const signed = spawnSync("node", [join(HERE, "attestation/signing-oracle.mjs"), "sign", jsFile, "--key", keyFile, "-o", jsFile], { encoding: "utf8" });
+      if (signed.status === 0) {
+        const v = spawnSync("python3", [join(HERE, "contracts/verify-contract.py"), jsFile], { encoding: "utf8" });
+        const av = spawnSync("node", [join(HERE, "attestation/verify-attestation.mjs"), "verify", jsFile, "--pub", pubFile], { encoding: "utf8" });
+        if (!v.stdout.includes("CONTRACT INTACT") || !av.stdout.includes("ATTESTATION OK")) {
+          ok2 = false;
+          failures.push(`program #${i}: attestation attachment broke contract/verify (${(av.stdout || "").slice(0, 60)})`);
+        }
+      } else {
+        failures.push(`program #${i}: signing-oracle failed (${(signed.stderr || "").slice(0, 60)})`);
+        ok2 = false;
+      }
+    }
+  }
   if (ok2) pass++;
   else { fail++; failures.push(`program #${i}: ${canon(prog)} (src=${srcs.size} sha=${shas.size} gate=${gvs.size})`); }
 }
@@ -90,5 +118,6 @@ rmSync(dir, { recursive: true, force: true });
 console.log(`FUZZ CONTRACT — ${N} random programs, js/ts/rust cross-stack canonical + source_sha256 + gate_verdict + contract`);
 console.log(`  pass: ${pass} / ${N}${fail ? `  FAIL: ${fail}` : ""}`);
 if (failures.length) { console.log("failures:"); failures.forEach(f => console.log("  -", f)); process.exit(1); }
+console.log("  (attestation sampled: additive field — contract stays INTACT + verify-attestation OK)");
 console.log("  (lume stack: complete agent flow, input model differs — not fuzzed; verified contract-consistent separately)");
 process.exit(0);
