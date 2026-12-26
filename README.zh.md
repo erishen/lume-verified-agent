@@ -141,7 +141,10 @@ planning (agent-001 根)
   实现极简数据分析 DSL 的 gate（Node 结构校验）+ runtime + evidence 采集，产出**契约一致** evidence；
   **`adapters/ts/reference-adapter.mts`（TypeScript 参考 adapter，Node 24 原生 type-stripping 跑，非 lume-core 栈）**
   ——类型化实现 `VerificationAdapter` 接口契约（gate/runtime/evidence）；
-  **`adapters/rust/`（Rust 参考 adapter，非 lume-core 栈）**——同样产出契约一致 evidence。
+  **`adapters/rust/`（Rust 参考 adapter，非 lume-core 栈）**——同样产出契约一致 evidence；
+  **`adapters/host/host-adapter.mjs`（宿主 Agent 真实接入，非脚本式重放）**——宿主用**真实工具**
+  （读文件/写程序/执行命令）完成数据分析，采集**真实 tool_calls**（`runtime.kind=host-agent`,
+  `model=host-tools`），产出契约一致 evidence——第三方可独立验证宿主真实活动（`make host-demo`）。
 - **跨栈互认**：现有 lume 栈 evidence 也带 `contract` + `source`（程序原文，可独立重算）——
   `make contract` 验证 **JS / TS / Rust / lume 四栈产出同一契约**，契约校验器独立重算全绿；
   篡改一字节（`source_sha256`）→ **断契约**。
@@ -265,6 +268,9 @@ make contract
 # P2 契约属性测试：随机程序 fuzz 三栈（canonical/source_sha256/gate_verdict 一致 + 契约全绿）
 make fuzz-contract
 
+# P2 宿主 Agent 真实接入：宿主真实工具 → 契约一致 evidence → verify-contract 独立校验
+make host-demo
+
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
 make demo-attest
 
@@ -346,6 +352,7 @@ lume-verified-agent/
 ├── adapters/js/            # P2 参考 adapter（Node/JS，非 lume-core 栈）：reference-adapter.mjs
 ├── adapters/ts/            # P2 参考 adapter（TypeScript，Node 原生 type-stripping）：reference-adapter.mts
 ├── adapters/rust/          # P2 参考 adapter（Rust，非 lume-core 栈）：Cargo 项目（gate+runtime+evidence）
+├── adapters/host/          # P2 宿主 Agent 真实接入：host-adapter.mjs（真实工具 → 契约一致 evidence）
 ├── attestation/            # P2 Attestation（L2）：keygen + signing-oracle（私钥隔离）+ signing-oracle-server（HTTP 私钥服务端）+ oracle-client + verify-attestation
 ├── server/
 │   ├── demo_server.py      # 可交互 Web 后端（/api/run、/api/evidence、/api/tasks）

@@ -9,6 +9,7 @@
 #   make demo-multi         # multi-agent: real independent review + permission isolation + merge
 #   make contract           # P2: reference adapters (Node + TS + Rust) -> contract-consistent evidence -> verify-contract
 #   make fuzz-contract      # P2 property test: random programs -> js/ts/rust cross-stack canonical + contract
+#   make host-demo          # P2: host agent real tool_calls -> contract-consistent evidence -> verify-contract
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-attest-remote # P2: remote signing-oracle (HTTP, private key server-side) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
@@ -18,7 +19,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -91,6 +92,13 @@ fuzz-contract:
 	@echo "P2 contract property test: random programs -> js/ts/rust cross-stack canonical + source_sha256 + gate_verdict + contract"
 	@(cd adapters/rust && cargo build --release >/dev/null 2>&1)
 	@node contracts/fuzz-contract.mjs 100
+
+# 宿主 Agent 真实接入：宿主用**真实工具**（读文件/写程序/执行）完成数据分析，
+# 采集真实 tool_calls → 契约一致 evidence → verify-contract 独立校验（第三方可验）。
+host-demo:
+	@echo "Host agent: real tool_calls (fs/spawn) -> contract-consistent evidence -> verify-contract"
+	@node adapters/host/host-adapter.mjs -o build/host-evidence.json
+	@python3 contracts/verify-contract.py build/host-evidence.json | tail -1
 
 # P2 Attestation（L2，签名预言机方案 A）：私钥隔离（预言机进程持私钥，Ed25519 签 evidence）
 # → 外部公钥独立验证（第三方可验）。LUME_ATTESTATION=1 升级 L0/L1 → L2。
