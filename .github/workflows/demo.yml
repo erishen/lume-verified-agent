@@ -364,6 +364,23 @@ jobs:
           ls data/versions/ | grep -q "sales-$V1" && ls data/versions/ | grep -q "sales-$V2" || { echo "::error::version snapshot missing"; exit 1; }
           echo "OK: data-source versioning ($V1 -> $V2, snapshots retained)"
 
+      - name: Agent authentication — identity key + short-lived credential + tool-level capability
+        run: |
+          make clean >/dev/null 2>&1 || true
+          # ① 正常：身份密钥 + 短期凭证 + 逐工具 capability 认证 → 链条 INTACT + AUTH OK
+          LUME_AUTH_TTL=300 bash scripts/agent-run.sh >/tmp/auth-run.log 2>&1 || { echo "::error::auth run failed"; cat /tmp/auth-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::auth contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; assert a['verified'] and a['signature_valid'] and a['not_expired'] and all(t['verified'] for t in a['per_tool']), 'auth should be verified'; print('OK: agent authentication verified (credential sig + expiry + %d tool capabilities)' % len(a['per_tool']))"
+          # ② 反例：凭证过期 → 逐工具认证失败（第三方重跑 bind 可见）
+          make clean >/dev/null 2>&1 || true
+          LUME_AUTH_TTL=-1 bash scripts/agent-run.sh >/tmp/auth-exp.log 2>&1 || { echo "::error::auth-exp run failed"; cat /tmp/auth-exp.log; exit 1; }
+          if node auth/agent-auth-bind.mjs --ttl -1 >/dev/null 2>&1; then
+            echo "::error::expired credential should FAIL auth"; exit 1
+          else
+            echo "OK: expired credential -> tool calls NOT authenticated (identity is not just a declaration)"
+          fi
+
       - name: P2 Attestation (signing-oracle, private key isolated)
         run: |
           make clean >/dev/null 2>&1 || true

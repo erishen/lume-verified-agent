@@ -116,6 +116,17 @@ def main(evf):
         if denied:
             chk(all(str(d.get("decision", "")).startswith("DENY") or d.get("status") == "denied" or d.get("denial") for d in denied),
                 "policy.enforcement", "unauthorized calls denied before execution")
+    # AU-1 身份认证（若存在 authentication）：verified 与 per_tool 逻辑一致；签名/有效期字段存在。
+    auth = e.get("agent", {}).get("authentication")
+    if auth:
+        pt = auth.get("per_tool") or []
+        chk(bool(pt), "auth.per_tool", "per-tool capability bindings present")
+        chk(all(t.get("verified") is True for t in pt) == bool(auth.get("verified")),
+            "auth.verified", "verified consistent with per-tool bindings (all verified iff overall)")
+        chk(auth.get("signature_valid") is True, "auth.signature", "credential signature valid")
+        chk(auth.get("not_expired") is True, "auth.expiry", "credential not expired")
+        chk(bool(auth.get("credential", {}).get("capabilities")), "auth.capabilities", "capability list present")
+        chk(bool(auth.get("public_key")), "auth.public_key", "identity public key present")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

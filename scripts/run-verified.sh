@@ -88,6 +88,27 @@ enf = None
 if enf_f and os.path.exists(enf_f):
     try: enf = json.load(open(enf_f))
     except Exception: enf = None
+# 身份认证（Authentication 层）：读 auth-binding.json（agent-auth-bind.mjs 产出）
+# ——短期执行凭证（身份私钥签发）+ 逐工具 capability 验证。第三方可重跑 bind 对比。
+agent_auth = None
+auth_f = os.path.join(HERE, "build", "auth-binding.json")
+if os.path.exists(auth_f):
+    try:
+        b = json.load(open(auth_f))
+        agent_auth = {
+            "agent_id": b.get("agent_id"), "verified": b.get("verified"),
+            "signature_valid": b.get("signature_valid"), "not_expired": b.get("not_expired"),
+            "expires_at": b.get("expires_at"), "issued_at": b.get("issued_at"),
+            "public_key": b.get("public_key"),
+            "credential": {"agent_id": b["credential"]["payload"].get("agent_id"),
+                           "task": b["credential"]["payload"].get("task"),
+                           "capabilities": b["credential"]["payload"].get("capabilities"),
+                           "issued_at": b["credential"]["payload"].get("issued_at"),
+                           "expires_at": b["credential"]["payload"].get("expires_at")},
+            "per_tool": b.get("per_tool"),
+        }
+    except Exception:
+        agent_auth = None
 enf_by_tool = {}
 if enf:
     for d in enf.get("decisions", []):
@@ -289,6 +310,8 @@ evidence = {
         "model": (plan or {}).get("model", "scripted-replay"),
         "planning": (plan or {}).get("planning", []),
         "tool_calls": tool_calls,                     # 来源认证 + 前后摘要
+        # 身份认证（Authentication 层）：短期执行凭证 + 逐工具 capability 验证结果
+        "authentication": agent_auth,
     },
     "enforcement": enf,                                # Policy Decision → Enforcement 结果
     "data_source": (plan or {}).get("data_source", {}),  # 外部数据源版本指纹

@@ -143,6 +143,12 @@ PY
 echo "== ③ build (manifest) =="
 bash "$S/build-manifest.sh" "$PROG" || exit 1
 
+echo "== ③.5 agent identity authentication (credential + capability binding) =="
+# 身份认证：用身份私钥签发**短期执行凭证**（capability=permission:scope），逐工具验证。
+# LUME_AUTH_TTL 可调凭证有效期（默认 300s）；-1 用于反例（过期）。
+node "$HERE/auth/agent-auth-bind.mjs" --ttl "${LUME_AUTH_TTL:-300}" \
+  >/dev/null 2>&1 || { echo "WARN: agent auth binding failed (LUME_AUTH_TTL=${LUME_AUTH_TTL:-300})"; }
+
 echo "== ④ run (evidence) =="
 bash "$S/run-verified.sh" "$PROG" || exit 1
 
