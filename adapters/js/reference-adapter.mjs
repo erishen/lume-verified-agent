@@ -42,10 +42,10 @@ function gate(program) {
 
 // ── runtime：在本语言执行环境中运行程序，采集可复现产物
 function execute(program) {
-  const d = program.data;
+  const d = program.data ?? [];
   const sum = d.reduce((a, b) => a + b, 0);
-  const mean = sum / d.length;
-  const min = Math.min(...d), max = Math.max(...d);
+  const mean = d.length ? sum / d.length : 0;
+  const min = d.length ? Math.min(...d) : 0, max = d.length ? Math.max(...d) : 0;
   const line = `label=${program.label} count=${d.length} sum=${sum} mean=${mean} min=${min} max=${max}`;
   return { stdout: line, stdout_sha256: sha(line), exit: 0, stdout_lines: [line] };
 }
@@ -58,7 +58,7 @@ function buildEvidence(program, runId) {
   const toolCalls = [
     { seq: 1, name: "read_data", provider: "js-dsl", provider_version: "1.0", permission: "read", authorized: true,
       scope: "data/sample.json", input: { source: "sample" }, input_sha256: sha({ source: "sample" }),
-      output_sha256: sha({ count: program.data.length }) },
+      output_sha256: sha({ count: (program.data ?? []).length }) },
     { seq: 2, name: "generate_program", provider: "js-dsl", provider_version: "1.0", permission: "write", authorized: true,
       scope: "program", input: { op: program.op }, input_sha256: sha({ op: program.op }),
       output_sha256: sha({ program_sha256: sha(program) }) },

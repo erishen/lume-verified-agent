@@ -8,6 +8,7 @@
 #   make demo-retry         # failure recovery: execute fails -> recovery -> retry succeeds
 #   make demo-multi         # multi-agent: real independent review + permission isolation + merge
 #   make contract           # P2: reference adapters (Node + TS + Rust) -> contract-consistent evidence -> verify-contract
+#   make fuzz-contract      # P2 property test: random programs -> js/ts/rust cross-stack canonical + contract
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-attest-remote # P2: remote signing-oracle (HTTP, private key server-side) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
@@ -17,7 +18,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -83,6 +84,13 @@ contract:
 	@echo "  ... and the lume stack evidence satisfies the same contract (cross-stack: Python/JS/TS/Rust)"
 	@[ -n "$$(ls -t evidence/*.json 2>/dev/null)" ] || bash $(S)/agent-run.sh >/dev/null 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+
+# P2 契约属性测试：随机程序 fuzz 三栈（JS/TS/Rust），断言 canonical/source_sha256/gate_verdict
+# 三栈一致 + 契约全绿——把「四栈互认」从固定 fixture 升级为任意输入成立。
+fuzz-contract:
+	@echo "P2 contract property test: random programs -> js/ts/rust cross-stack canonical + source_sha256 + gate_verdict + contract"
+	@(cd adapters/rust && cargo build --release >/dev/null 2>&1)
+	@node contracts/fuzz-contract.mjs 100
 
 # P2 Attestation（L2，签名预言机方案 A）：私钥隔离（预言机进程持私钥，Ed25519 签 evidence）
 # → 外部公钥独立验证（第三方可验）。LUME_ATTESTATION=1 升级 L0/L1 → L2。

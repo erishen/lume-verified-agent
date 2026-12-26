@@ -293,6 +293,12 @@ jobs:
             echo "::error::tamper should break the contract"; exit 1
           fi
 
+      - name: P2 Contract property test (cross-stack fuzz)
+        run: |
+          (cd adapters/rust && cargo build --release >/dev/null 2>&1) || { echo "::error::rust build failed"; exit 1; }
+          node contracts/fuzz-contract.mjs 100 || { echo "::error::fuzz-contract failed"; exit 1; }
+          echo "OK: cross-stack contract property test (js/ts/rust canonical + source_sha256 + gate_verdict + contract)"
+
       - name: P2 Attestation (signing-oracle, private key isolated)
         run: |
           make clean >/dev/null 2>&1 || true
