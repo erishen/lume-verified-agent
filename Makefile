@@ -9,6 +9,7 @@
 #   make demo-multi         # multi-agent: real independent review + permission isolation + merge
 #   make contract           # P2: reference adapters (Node + TS + Rust) -> contract-consistent evidence -> verify-contract
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
+#   make demo-attest-remote # P2: remote signing-oracle (HTTP, private key server-side) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
 #   make demo-tamper     # chain-break detection
 SHELL := /bin/bash
@@ -16,7 +17,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract demo-attest demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -89,6 +90,16 @@ demo-attest:
 	@echo "P2 attestation: signing-oracle (Ed25519, private key isolated) signs evidence -> verify with external public key"
 	@[ -f build/attest.key ] || node attestation/keygen.mjs
 	@LUME_ATTESTATION=1 bash $(S)/agent-run.sh >/dev/null 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); node attestation/verify-attestation.mjs verify "$$EV" --pub build/attest.pub
+
+# P2 Attestation（远端签名服务）：私钥**只在服务端**，客户端只 POST evidence 收签名，
+# 从不接触私钥（真·隔离形态，接口可替换为跨机器/TEE）。HTTP 服务默认 127.0.0.1:8734。
+demo-attest-remote:
+	@echo "P2 attestation: remote signing-oracle (HTTP, private key server-side) signs evidence -> verify with external pub key"
+	@[ -f build/attest.key ] || node attestation/keygen.mjs
+	@node attestation/signing-oracle-server.mjs --key build/attest.key --port 8734 --host 127.0.0.1 >/tmp/lume-oracle.log 2>&1 & echo $$! >/tmp/lume-oracle.pid; sleep 1
+	@LUME_ATTESTATION=1 LUME_ATTEST_ORACLE_URL=http://127.0.0.1:8734 bash $(S)/agent-run.sh >/dev/null 2>&1 || { kill $$(cat /tmp/lume-oracle.pid) 2>/dev/null; exit 1; }
+	@kill $$(cat /tmp/lume-oracle.pid) 2>/dev/null || true
 	@EV=$$(ls -t evidence/*.json | head -1); node attestation/verify-attestation.mjs verify "$$EV" --pub build/attest.pub
 
 web:

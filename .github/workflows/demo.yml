@@ -317,3 +317,33 @@ jobs:
           fi
           # ③ attestation 不影响链不变量
           python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" && echo "OK: contract still intact with attestation attached"
+
+      - name: P2 Attestation (remote signing-oracle, HTTP — private key server-side)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          [ -f build/attest.key ] || node attestation/keygen.mjs
+          # 起远端签名服务（私钥只在服务端进程/文件；客户端只 POST evidence 收签名）
+          node attestation/signing-oracle-server.mjs --key build/attest.key --port 8734 --host 127.0.0.1 >/tmp/lume-oracle.log 2>&1 &
+          echo $! > /tmp/lume-oracle.pid
+          sleep 1
+          # 客户端经 HTTP 签名（从不接触私钥）
+          LUME_ATTESTATION=1 LUME_ATTEST_ORACLE_URL=http://127.0.0.1:8734 bash scripts/agent-run.sh >/tmp/att-remote.log 2>&1 || { echo "::error::remote attestation run failed"; cat /tmp/att-remote.log; kill $(cat /tmp/lume-oracle.pid) 2>/dev/null; exit 1; }
+          grep -q "remote signing-oracle" /tmp/att-remote.log && echo "OK: run attached attestation via HTTP oracle"
+          EV=$(ls -t evidence/*.json | head -1)
+          node attestation/verify-attestation.mjs verify "$EV" --pub build/attest.pub || { echo "::error::remote attestation verify failed"; kill $(cat /tmp/lume-oracle.pid) 2>/dev/null; exit 1; }
+          # /pubkey 端点可获取公钥（第三方）
+          curl -s http://127.0.0.1:8734/pubkey | grep -q "BEGIN PUBLIC KEY" && echo "OK: /pubkey endpoint serves the public key"
+          kill $(cat /tmp/lume-oracle.pid) 2>/dev/null || true
+          # 篡改 → 断签（远端签名同样防篡改）
+          cp "$EV" /tmp/ev-remote-tamper.json
+          python3 - <<'PY'
+          import json
+          e=json.load(open("/tmp/ev-remote-tamper.json"))
+          e["chain"]["source_sha256"]="f"*64
+          json.dump(e,open("/tmp/ev-remote-tamper.json","w"))
+          PY
+          if node attestation/verify-attestation.mjs verify /tmp/ev-remote-tamper.json --pub build/attest.pub 2>&1 | grep -q "BROKEN"; then
+            echo "OK: remote attestation tamper-evident (tamper -> BROKEN)"
+          else
+            echo "::error::tamper should break remote attestation"; exit 1
+          fi

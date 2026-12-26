@@ -150,19 +150,23 @@ planning (agent-001 根)
 ### Attestation（L2 签名预言机，私钥隔离）
 
 `LUME_ATTESTATION=1` 时把证据从「篡改可检测 / 来源可验」升级为「**执行环境可证明**」——
-用**签名预言机**（方案 A，不依赖 TEE 硬件）对 evidence 做 Ed25519 签名：
+用**签名预言机**（方案 A，不依赖 TEE 硬件）对 evidence 做 Ed25519 签名。私钥隔离两档：
 
-- **私钥隔离**：`attestation/keygen.mjs` 生成密钥对（私钥 `build/attest.key` chmod 600）；
-  签名预言机 `attestation/signing-oracle.mjs` 是**独立进程**，私钥只在该进程/文件内读取，
-  **不进入 agent-run/执行环境**（模拟远端签名服务）。
+- **① 远端签名服务（HTTP，私钥服务端）**：`attestation/signing-oracle-server.mjs`（默认
+  `127.0.0.1:8734`）——私钥**只在服务端进程/文件**（chmod 600），暴露 `POST /sign`（收 evidence、
+  返回已签名 evidence）与 `GET /pubkey`（公钥）。客户端 `attestation/oracle-client.mjs` 只 POST
+  evidence 收签名，**从不接触私钥**（真·隔离形态，接口可替换为跨机器 / TEE）。`LUME_ATTEST_ORACLE_URL`
+  设置时 `run-verified.sh` 走 HTTP；`make demo-attest-remote`。
+- **② 本地独立进程（回退）**：`attestation/signing-oracle.mjs` 是**独立进程**，私钥只在该进程/
+  文件内读取，不进入 agent-run/执行环境。
 - **签名**：对 evidence（去掉 `signature`/`attestation` 的 canonical）Ed25519 签名，
   写入 `evidence.attestation`（**附加字段，不改变 `events[]`/`chain` 结构**）。
 - **独立验证**：`attestation/verify-attestation.mjs` 用**外部可信公钥**（`--pub`）验签 +
   重算 `signed_payload_sha`——第三方可独立验证，私钥从不出现。
 - **防篡改**：改 evidence 任一字段 → `signed_payload_sha` MISMATCH + 签名 INVALID → 断。
 - 强度分层：L0 tamper-evident（默认）→ L1 HMAC（`LUME_EVIDENCE_KEY`）→ L2 attested（本实现）；
-  `make demo-attest`。诚实口径：本机进程/文件隔离 = **参考实现**；真正的私钥隔离
-  需远端签名服务 / TEE（`docs/design-p2.md` §3 方案 B 仍为设计）。
+  `make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP）。诚实口径：本机进程/
+  文件隔离 = **参考实现**；真正跨机器 / 硬件级隔离需 TEE（`docs/design-p2.md` §3 方案 B 仍为设计）。
 
 ## 事件级 Evidence
 
@@ -253,6 +257,9 @@ make contract
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
 make demo-attest
 
+# P2 Attestation（远端签名服务）：私钥只在服务端（HTTP）→ 外部公钥独立验证
+make demo-attest-remote
+
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm
 
@@ -328,7 +335,7 @@ lume-verified-agent/
 ├── adapters/js/            # P2 参考 adapter（Node/JS，非 lume-core 栈）：reference-adapter.mjs
 ├── adapters/ts/            # P2 参考 adapter（TypeScript，Node 原生 type-stripping）：reference-adapter.mts
 ├── adapters/rust/          # P2 参考 adapter（Rust，非 lume-core 栈）：Cargo 项目（gate+runtime+evidence）
-├── attestation/            # P2 Attestation（L2）：keygen + signing-oracle（私钥隔离）+ verify-attestation
+├── attestation/            # P2 Attestation（L2）：keygen + signing-oracle（私钥隔离）+ signing-oracle-server（HTTP 私钥服务端）+ oracle-client + verify-attestation
 ├── server/
 │   ├── demo_server.py      # 可交互 Web 后端（/api/run、/api/evidence、/api/tasks）
 │   └── index.html          # 前端：任务输入 + 7 阶段实时流水线 + Evidence 查看
