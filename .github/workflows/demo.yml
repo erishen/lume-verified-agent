@@ -329,7 +329,7 @@ jobs:
           make clean >/dev/null 2>&1 || true
           # ① 原生 CSV 摄取 → Schema 自动识别 → 版本指纹；程序过三后端 gate
           node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales || { echo "::error::ingest csv failed"; exit 1; }
-          LUME_BIN=../lume-core/bin/lume-core bash scripts/gate.sh programs/analyze-external.lume | grep -q "gate: PASS" || { echo "::error::external gate failed"; exit 1; }
+          bash scripts/gate.sh programs/analyze-external.lume | grep -q "gate: PASS" || { echo "::error::external gate failed"; exit 1; }
           echo "OK: CSV ingest -> schema auto-detect -> gate PASS"
           # ② 外部业务数据 demo：链条 INTACT + 独立 Evaluator ACCEPT（data_source 版本指纹）
           make clean >/dev/null 2>&1 || true
