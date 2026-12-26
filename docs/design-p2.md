@@ -1,9 +1,19 @@
 # P2 设计 — 跨语言 Verification Adapter + Execution Attestation
 
-> 状态：**设计文档（非实现）**。对应 `PLAN.md` §8 D/E 的「待定决策」，评审路线图 P2
-> （跨语言 / Attestation）——设计而非实现。
+> 状态：**设计文档 + 实现状态标注**。本文档保留设计契约的叙述；**实现已落地**（参考实现口径）：
+> - **跨语言契约**（§2）——`contracts/evidence.schema.json` + `contracts/chain-invariants.md` +
+>   `contracts/verify-contract.py`（语言无关独立重算）+ **三个参考 adapter**：
+>   `adapters/js/`（Node/JS）+ `adapters/ts/`（TypeScript）+ `adapters/rust/`（Rust），均非 lume-core 栈；
+>   lume 栈 evidence 带 `contract`+`source`（可独立重算）。`make contract` 验证 **Python/JS/TS/Rust
+>   四栈产出同一契约**，篡改断契约（commit `d197356`/`615a97c`/`5acbbed`）。
+> - **Execution Attestation**（§3，方案 A）——`attestation/` 签名预言机 Ed25519：**本地独立进程**
+>   （`signing-oracle.mjs`）+ **远端 HTTP 服务**（`signing-oracle-server.mjs`，私钥只在服务端，
+>   客户端 `oracle-client.mjs` 从不接触私钥）。`make demo-attest` / `make demo-attest-remote`
+>   （commit `7f349b1`/`390ba9a`）。
+> - **方案 B（TEE 硬件级隔离）仍为设计**——本机进程/HTTP 服务隔离 = 参考实现；
+>   真·跨机器 / 硬件级私钥隔离需 TEE（诚实口径）。
 >
-> 本文档描述两件事的**设计契约**，不改动任何行为；实现与否由后续决策（见 §6）。
+> 本文档描述两件事的**设计契约**；实现状态见上（对应 `PLAN.md` §5 已实现表 + §8 D/E）。
 
 ---
 
@@ -188,11 +198,15 @@ L2  attested            私钥/度量离开执行环境          —— 设计�
 
 ---
 
-## 6. 落地步骤（后续，需另行决策）
+## 6. 落地步骤与状态
 
-1. **契约先行**：`contracts/evidence.schema.json` + `contracts/chain-invariants.md`。
-2. **一个参考 adapter**（建议 TS 或 Rust，独立于 lume-core 栈）验证契约可满足。
-3. **attestation 设计评审**：确认 L2 方案 A/B 的取舍（硬件可用性 / 签名服务运维成本）。
-4. **CI 契约测试**：各语言 adapter 产出 fixture 证据 → 同一 `verify-chain` 校验通过。
+1. **契约先行** ✅ —— `contracts/evidence.schema.json` + `contracts/chain-invariants.md`
+   （`d197356`）。
+2. **参考 adapter 验证契约可满足** ✅ —— 三个参考 adapter（Node/JS `615a97c` 前的 `d197356`、
+   Rust `615a97c`、TypeScript `5acbbed`），均非 lume-core 栈，`make contract` 四栈互认。
+3. **attestation 设计评审与实现** ✅（方案 A）——本地独立进程（`7f349b1`）+ 远端 HTTP 服务
+   （`390ba9a`）；方案 B（TEE）评审通过但未实现，保持设计（硬件可用性待定）。
+4. **CI 契约测试** ✅ —— 各语言 adapter 产出 fixture evidence → 同一 `verify-contract` 校验通过
+   （CI demo workflow：JS/TS/Rust + lume 栈全 INTACT）。
 
-> 本文档只到「设计」为止；实现需单独确认（与 PLAN §8 D/E 的待定口径一致）。
+> 实现状态见文档头部；方案 B（TEE）与跨机器远端签名服务为**后续**（需硬件/部署决策）。

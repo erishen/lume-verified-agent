@@ -166,7 +166,10 @@ agent.chain =
   + `adapters/js/reference-adapter.mjs`（Node/JS）+ `adapters/ts/reference-adapter.mts`（TypeScript）
   + `adapters/rust/`（Rust，均**非 lume-core 栈**）——
   `make contract` 验证 **JS / TS / Rust / lume 四栈产出同一契约**，契约校验器独立重算全绿；
-  篡改 → 断契约。待进一步：`verify-chain` 与 `verify-contract` 归一。
+  篡改 → 断契约。**验证器职责已明确**：`verify-contract.py` 是**语言无关统一验证器**（对任意语言
+  evidence 独立重算契约不变量，第三方唯一入口）；`verify-chain.sh` 是 **lume 栈上下文校验**
+  （manifest / 程序文件 / tool_calls 追溯），二者互补而非重复——lume evidence 带 `contract`+`source`，
+  可同时被两者校验。
 
 > **P2 进度**：设计文档 `docs/design-p2.md`（跨语言 Adapter + Attestation）；**跨语言契约已实现**
 > （§5 E：`contracts/` + `adapters/js/` + `adapters/ts/` + `adapters/rust/`，`make contract` 四栈全绿）；
