@@ -12,6 +12,10 @@
 #   make host-demo          # P2: host agent real tool_calls -> contract-consistent evidence -> verify-contract
 #   make demo-eval          # Evaluator: acceptance criteria -> independent evaluator ACCEPT
 #   make demo-eval-wrong-source  # Evaluator counter-example: wrong data source -> chain INTACT but REJECT
+#   make ingest-data        # Data boundary: native CSV/JSON -> schema auto-detect -> versioned module
+#   make demo-external      # External data: ingest sales.csv -> agent run -> chain INTACT + ACCEPT
+#   make demo-external-wrong-source  # External counter-example: wrong data source -> chain INTACT + REJECT
+#   make demo-external-version  # Data-source versioning: modify raw -> version changes -> snapshot retained
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-attest-remote # P2: remote signing-oracle (HTTP, private key server-side) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
@@ -21,7 +25,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -117,6 +121,50 @@ demo-eval-wrong-source:
 	@LUME_EVALUATE=1 PROG=programs/analyze-wrong.lume bash $(S)/agent-run.sh >/tmp/eval-wrong.log 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 	@node evaluator/evaluate.mjs "$$EV" -o "$$EV" >/dev/null 2>&1 && echo "UNEXPECTED ACCEPT" || echo "EVALUATION REJECT — chain intact, task does NOT meet acceptance criteria (full evidence != correct agent)"
+
+# ── 数据输入边界（评审 GitHub #2）：原生 CSV/JSON → Schema 自动识别 → 版本管理 ──
+# 摄取：读原生 CSV/JSON，自动识别 Schema（string/int/float），归一化为 lume 平行数组模块，
+# 独立计算聚合（manifest.aggregates），内容寻址版本快照（data/versions/<name>-<v>/）。
+ingest-data:
+	@echo "Ingest: native CSV/JSON -> schema auto-detect -> lume parallel-array module -> versioned manifest"
+	@node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales
+	@node scripts/ingest-data.mjs --src data/raw/orders.json --name orders
+
+# 外部业务数据 demo：原生 CSV 摄取 → Agent 真实跑分析 → 链条 INTACT + 独立 Evaluator ACCEPT。
+# data_source 指向 manifest（version/sha256/schema/rows），第三方可追溯「哪版数据跑出哪份结果」。
+demo-external:
+	@echo "External data: ingest sales.csv -> agent run -> chain INTACT + independent evaluator ACCEPT"
+	@node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null
+	@DS=$$(python3 -c "import json; m=json.load(open('data/manifest.json'))['current']; d={'path':'data/generated/sales.lume','version':m['version'],'sha256':m['module_sha256'],'source_sha256':m['source_sha256'],'schema':m['schema'],'rows':m['rows'],'aggregates':m['aggregates'],'source':m['source']}; print(json.dumps(d,ensure_ascii=False))"); \
+	PROG=programs/analyze-external.lume DATA_SOURCE_JSON="$$DS" LUME_EVALUATE=1 LUME_CRITERIA=evaluator/acceptance-external.json bash $(S)/agent-run.sh >/tmp/ext.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate.mjs "$$EV" --criteria evaluator/acceptance-external.json -o "$$EV" >/dev/null 2>&1 && echo "EVALUATION ACCEPT — external sales meets acceptance criteria (rows=10 total_units=1265 mean_price in [100,200])"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=e['data_source']; print('data_source: version='+d['version']+' schema='+','.join(d['schema'].keys())+' rows='+str(d['rows']))"
+
+# 外部数据反例：错误数据源（orders.json，4 行均值 244.125）→ 链条 INTACT 但 Evaluator REJECT
+# （对照 sales 验收标准）——完整 Evidence ≠ 正确 Agent，且数据源版本指纹不同（可追溯）。
+demo-external-wrong-source:
+	@echo "External counter-example: wrong data source (orders) -> chain INTACT but evaluator REJECT"
+	@node scripts/ingest-data.mjs --src data/raw/orders.json --name orders >/dev/null
+	@DS=$$(python3 -c "import json; m=json.load(open('data/manifest.json'))['current']; d={'path':'data/generated/orders.lume','version':m['version'],'sha256':m['module_sha256'],'source_sha256':m['source_sha256'],'schema':m['schema'],'rows':m['rows'],'aggregates':m['aggregates'],'source':m['source']}; print(json.dumps(d,ensure_ascii=False))"); \
+	PROG=programs/analyze-external-wrong.lume DATA_SOURCE_JSON="$$DS" LUME_EVALUATE=1 LUME_CRITERIA=evaluator/acceptance-external.json bash $(S)/agent-run.sh >/tmp/ext-wrong.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate.mjs "$$EV" --criteria evaluator/acceptance-external.json -o "$$EV" >/dev/null 2>&1 && echo "UNEXPECTED ACCEPT" || echo "EVALUATION REJECT — external wrong source, chain intact, task does NOT meet criteria"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=e['data_source']; print('data_source: source='+d.get('source','?')+' version='+d['version']+' rows='+str(d['rows']))"
+
+# 数据源版本管理：改原始 CSV（追加一行）→ version 变化 → 旧快照保留（可追溯「哪版数据」）。
+demo-external-version:
+	@echo "Data-source versioning: modify raw -> version changes -> old snapshot retained"
+	@node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null
+	@V1=$$(python3 -c "import json; print(json.load(open('data/manifest.json'))['current']['version'])"); \
+	cp data/raw/sales.csv /tmp/sales.csv.bak; \
+	echo "New Product,Home,19.99,500" >> data/raw/sales.csv; \
+	node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null; \
+	V2=$$(python3 -c "import json; print(json.load(open('data/manifest.json'))['current']['version'])"); \
+	cp /tmp/sales.csv.bak data/raw/sales.csv; \
+	node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null; \
+	echo "version before: $$V1  after-append: $$V2  (changed=$$([ "$$V1" != "$$V2" ] && echo yes || echo no))"
+	@echo "snapshots: "; ls data/versions/ | head -6
 
 # P2 Attestation（L2，签名预言机方案 A）：私钥隔离（预言机进程持私钥，Ed25519 签 evidence）
 # → 外部公钥独立验证（第三方可验）。LUME_ATTESTATION=1 升级 L0/L1 → L2。

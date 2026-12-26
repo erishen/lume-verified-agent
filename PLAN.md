@@ -109,6 +109,7 @@ agent.chain =
 | 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `contracts/fuzz-contract.mjs`（**属性测试**：随机程序（多非法形态）fuzz 三参考栈，canonical/source_sha256/gate_verdict 三栈字节一致 + 契约全绿 + attestation 抽样（附加字段）契约仍 INTACT）+ `adapters/js/reference-adapter.mjs`（Node/JS）+ `adapters/ts/reference-adapter.mts`（TypeScript）+ `adapters/rust/`（Rust，均**非 lume-core 栈**）+ `adapters/host/host-adapter.mjs`（**宿主 Agent 真实接入**：真实工具读文件/写程序/执行 → 真实 tool_calls（host-agent/host-tools）→ 契约一致 evidence，`make host-demo`）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 **JS / TS / Rust / lume 四栈**产出**同一契约**、契约校验器全绿、篡改断契约；`make fuzz-contract` 属性测试全绿 | `contracts/` + `adapters/js/` + `adapters/ts/` + `adapters/rust/` + `adapters/host/` |
 | Attestation（L2 签名预言机） | `LUME_ATTESTATION=1` → `attestation/keygen.mjs`（Ed25519 keypair，私钥 chmod 600）+ `attestation/signing-oracle.mjs`（**本地独立进程**持私钥，对 evidence canonical Ed25519 签名，附加 `evidence.attestation`）+ `attestation/signing-oracle-server.mjs`（**远端 HTTP 签名服务**，私钥只在服务端进程/文件，`POST /sign` + `GET /pubkey`）+ `attestation/oracle-client.mjs`（HTTP 客户端，只 POST evidence 收签名，**从不接触私钥**）+ `attestation/verify-attestation.mjs`（外部公钥独立验证 + 重算 signed_payload_sha）；篡改 → 断；`make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP） | `attestation/` + `run-verified.sh` |
 | 独立 Evaluator（任务交付可验证） | `evaluator/acceptance-criteria.json`（**预定义验收标准**，独立于 Agent 决策）+ `evaluator/evaluate.mjs`（**独立 Evaluator**：不信任 Agent 判断，独立解析 output.stdout 指标对照验收标准，产出 `evidence.evaluation`（附加字段，`evaluator: independent-evaluator`）；`LUME_EVALUATE=1` 自动接入；第三方可重跑 evaluator 对比 verdict）+ `data/wrong-sample.lume` + `programs/analyze-wrong.lume`（**反例**：错误数据源 → 链条 INTACT + evaluator REJECT，完整 Evidence ≠ 正确 Agent）；`make demo-eval` / `make demo-eval-wrong-source` | `evaluator/` + `data/` + `programs/` |
+| 数据输入边界（原生 CSV/JSON） | `scripts/ingest-data.mjs`（读**原生 CSV/JSON** → **Schema 自动识别**（string/int/float）→ 归一化 lume 平行数组模块（`data/generated/<name>.lume`，浮点统一带小数点保证三后端一致）→ **独立聚合**（`manifest.aggregates`：rows/total_units/mean_price）→ **内容寻址版本快照**（`data/versions/<name>-<v>/`，`version=sha256(source+schema)`，改源 → version 变 → 旧快照保留））+ `data/raw/sales.csv` + `data/raw/orders.json`（真实业务数据）+ `programs/analyze-external.lume`（import 生成模块）+ `programs/analyze-external-wrong.lume`（**反例**：错误数据源 orders → 链条 INTACT + evaluator REJECT，版本指纹可追溯）+ `evaluator/acceptance-external.json`（外部验收标准）；`make ingest-data` / `demo-external` / `demo-external-wrong-source` / `demo-external-version` | `scripts/` + `data/raw/` + `programs/` + `evaluator/` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -150,6 +151,13 @@ agent.chain =
   冲突仲裁。
 - **B. 外部数据源**：`read_file`+`json` 读外部 CSV/JSON 目前是待定（`data/sample.lume`
   用平行数组导出，三后端逐字节一致最稳）；外部数据源接入需独立版本指纹。
+  **数据输入边界已实现**（见 §5）：`scripts/ingest-data.mjs` 读**原生 CSV/JSON** → Schema
+  自动识别（string/int/float）→ 归一化 lume 平行数组模块（浮点统一带小数点保证三后端一致）
+  → 独立聚合（`manifest.aggregates`）→ 内容寻址版本快照（`data/versions/<name>-<v>/`）；
+  `data_source` 带 `version`/`schema`/`rows`/`source_sha256`/`module_sha256`；
+  `make demo-external`（ACCEPT）/ `demo-external-wrong-source`（chain INTACT + REJECT）/
+  `demo-external-version`（版本管理）。待进一步：**大规模数据**（流式/分块）、**Schema 演进
+  迁移**、数据源**血缘**（多源合并）、`read_file`+`json` 程序内直读（需解决三后端一致）。
 - **C. 生产演进 Phase 2**：真产物绑定（`build.artifact.sha256` + `execution.artifact.sha256`）
   ——把「解释器直跑源码」升级为「编译产物 ↔ 执行实例」绑定。
 - **D. 内容完整性 vs 来源可信性 vs 授权有效性 vs 执行环境证明**：当前 chain 是

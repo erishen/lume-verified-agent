@@ -45,7 +45,9 @@ chk(bool(ag.get("task")), "agent.task", "task=%s" % ag.get("task"))
 chk(bool(ag.get("tool_calls")) or ag.get("planning") is not None, "agent.tool_calls", "%d tool_calls, %d planning steps" % (len(ag.get("tool_calls", [])), len(ag.get("planning", []))))
 # 演进点①：Agent 身份 + 工具调用来源认证
 chk(bool(ag.get("agent_id")), "agent.id", "agent_id=%s (policy=%s)" % (ag.get("agent_id"), ag.get("identity", {}).get("policy")))
-data_f = os.path.join(HERE, "data", "sample.lume")
+# 数据文件 = 程序实际 import 的数据模块（外部数据经 ingest 生成；缺省 data/sample.lume）
+ds_e = e.get("data_source", {})
+data_f = os.path.join(HERE, ds_e.get("path", "data/sample.lume")) if not os.path.isabs(ds_e.get("path", "")) else ds_e.get("path")
 gate_log = os.path.join(HERE, "build", "gate.log")
 tcs = ag.get("tool_calls", [])
 denied = [tc for tc in tcs if tc.get("status") == "denied" or tc.get("denial")]

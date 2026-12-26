@@ -216,24 +216,6 @@ Ed25519-signs the evidence. Two isolation tiers:
   Honest scope: local process/file isolation = a **reference implementation**; true cross-machine /
   hardware-level isolation needs a TEE (`docs/design-p2.md` §3 scheme B remains a design).
 
-## Independent Evaluator (task delivery verifiable)
-
-`make demo-eval` — advances **"execution process auditable" → "task delivery verifiable"**
-(the review's strategic core):
-
-- **Predefined acceptance criteria**: `evaluator/acceptance-criteria.json` (e.g. rows=5 /
-  total_units=710 / mean_price∈[100,200]), **independent of agent decisions**.
-- **Independent evaluator**: `evaluator/evaluate.mjs` — **does not trust the agent's planning /
-  tool_calls judgment**; independently parses the execution metrics from `evidence.output.stdout`,
-  checks them against the criteria, and writes `evidence.evaluation` (additive field,
-  `verdict: accept|reject` + per-check + `evaluator: independent-evaluator`). With `LUME_EVALUATE=1`,
-  `run-verified.sh` auto-integrates it; a third party can re-run the evaluator to compare the verdict.
-- **Counter-example `make demo-eval-wrong-source`**: the agent uses a **wrong data source**
-  (`data/wrong-sample.lume`, structurally valid, gate passes) — the chain is **intact**
-  (authorization + tool_calls + hashes + gate pass + execute ok, CONTRACT INTACT), but the
-  independent evaluator judges **REJECT** (mean_price=899.5 outside [100,200]) — **full evidence
-  ≠ correct agent** (the "decision correctness" gap: an intact chain does not mean the task is right).
-
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
@@ -266,6 +248,48 @@ to the last good event then retry), and **merging** (`result` with multiple
 parents). `verify-chain` validates the DAG structure (node uniqueness / parent
 references / single root / single sink / synthetic markers). The web demo's
 "multi-agent DAG" scenario renders this view with SVG.
+
+## Independent Evaluator (task delivery verifiable)
+
+`make demo-eval` — advances **"execution process auditable" → "task delivery verifiable"**
+(the review's strategic core):
+
+- **Predefined acceptance criteria**: `evaluator/acceptance-criteria.json` (e.g. rows=5 /
+  total_units=710 / mean_price∈[100,200]), **independent of agent decisions**.
+- **Independent evaluator**: `evaluator/evaluate.mjs` — **does not trust the agent's planning /
+  tool_calls judgment**; independently parses the execution metrics from `evidence.output.stdout`,
+  checks them against the criteria, and writes `evidence.evaluation` (additive field,
+  `verdict: accept|reject` + per-check + `evaluator: independent-evaluator`). With `LUME_EVALUATE=1`,
+  `run-verified.sh` auto-integrates it; a third party can re-run the evaluator to compare the verdict.
+- **Counter-example `make demo-eval-wrong-source`**: the agent uses a **wrong data source**
+  (`data/wrong-sample.lume`, structurally valid, gate passes) — the chain is **intact**
+  (authorization + tool_calls + hashes + gate pass + execute ok, CONTRACT INTACT), but the
+  independent evaluator judges **REJECT** (mean_price=899.5 outside [100,200]) — **full evidence
+  ≠ correct agent** (the "decision correctness" gap: an intact chain does not mean the task is right).
+
+## Data input boundary: native CSV/JSON → schema auto-detect → version management
+
+`make demo-external` — **from a fixed sample toward real business data** (review GitHub #2):
+
+- **Native data reading**: `scripts/ingest-data.mjs` reads **native CSV / JSON** (`data/raw/sales.csv` /
+  `data/raw/orders.json`), independent of the lume program.
+- **Schema auto-detect**: infers `string` / `int` / `float` from column values (e.g. `sales.csv` →
+  `product=string category=string price=float units=int`), normalizing to a lume **parallel-array
+  module** (`data/generated/<name>.lume`, the three-backend-consistent representation; float literals
+  always carry a decimal point so interp/text/llvm agree byte-for-byte).
+- **Independent aggregates**: ingest computes `rows` / `total_units` / `mean_price`
+  (`manifest.aggregates`) independent of the lume program — the Evaluator's acceptance criteria
+  use these as the basis.
+- **Data-source version management**: `version = sha256(source + schema)` content-addressed; each
+  ingest writes a `data/versions/<name>-<v>/` snapshot (module + manifest); modifying the raw data
+  changes the version and keeps the old snapshot — a third party can trace "which data version
+  produced which result"; `data_source` carries `version` / `schema` / `rows` / `source_sha256` /
+  `module_sha256`.
+- **Counter-example `make demo-external-wrong-source`**: a wrong data source (`orders.json`,
+  4 rows, mean 244.125) → chain INTACT but the independent evaluator REJECTs (against the sales
+  criteria) — different version fingerprint (`b16bca24` vs `448ced59`), traceable as a wrong source.
+- `make demo-external-version`: demonstrates version management (modify raw CSV → version changes →
+  snapshot retained).
 
 > **Reference implementation / demo, not production.** It is not a proof of
 > business correctness and it is not formal verification — what it expresses is
@@ -349,6 +373,15 @@ make demo-eval
 
 # Evaluator counter-example: wrong data source -> chain intact but evaluator REJECT (full evidence != correct agent)
 make demo-eval-wrong-source
+
+# Data boundary: native CSV/JSON -> schema auto-detect -> version management -> evaluator ACCEPT
+make demo-external
+
+# Data boundary counter-example: wrong data source (orders) -> chain intact but evaluator REJECT (traceable version)
+make demo-external-wrong-source
+
+# Data-source versioning: modify raw CSV -> version changes -> snapshot retained
+make demo-external-version
 
 # P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
 make demo-attest

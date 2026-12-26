@@ -77,7 +77,10 @@ def sha_str(s):
 
 # 工具调用前后摘要：input_sha256（plan 已声明）→ output_sha256（执行后实际计算）
 gate_log = os.path.join(HERE, "build", "gate.log")
-data_f = os.path.join(HERE, "data", "sample.lume")
+# 数据文件 = 程序实际 import 的数据模块（外部数据经 ingest 生成；缺省 data/sample.lume）
+ds_plan = (plan or {}).get("data_source", {})
+data_f = os.path.join(HERE, ds_plan.get("path", "data/sample.lume"))
+ds_path = ds_plan.get("path", "data/sample.lume")
 tool_calls = list((plan or {}).get("tool_calls", []))
 # 执行前授权结果（Policy Enforcement）：authorized 由 policy-engine 实际判定，
 # 未授权的调用在工具执行前被拦截，这里只负责记录（Evidence 维度）。
@@ -99,7 +102,7 @@ for tc in tool_calls:
                             "enforced": True}
     if name == "read_data":
         tc["output_sha256"] = sha_file(data_f)
-        tc["output"] = {"source": "data/sample.lume", "sha256": tc["output_sha256"]}
+        tc["output"] = {"source": ds_path, "sha256": tc["output_sha256"]}
     elif name == "generate_program":
         tc["output_sha256"] = prog_sha
         tc["output"] = {"target": rel, "sha256": prog_sha}
@@ -417,7 +420,7 @@ fi
 # 用预定义验收标准（evaluator/acceptance-criteria.json）独立判定——不信任 Agent 判断。
 # 附加 evidence.evaluation；即使链条完整，若结果不满足验收标准 → REJECT（完整 Evidence ≠ 正确 Agent）。
 if [ "${LUME_EVALUATE:-0}" = "1" ]; then
-  node "$HERE/evaluator/evaluate.mjs" "$EV" -o "$EV" >/dev/null 2>&1
+  node "$HERE/evaluator/evaluate.mjs" "$EV" ${LUME_CRITERIA:+--criteria "$LUME_CRITERIA"} -o "$EV" >/dev/null 2>&1
   if [ "$?" = "0" ]; then
     echo "  evaluated : independent evaluator ACCEPT (task meets acceptance criteria)"
   else

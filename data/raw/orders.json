@@ -1,0 +1,6 @@
+[
+  {"product": "Order Alpha", "category": "Online", "price": 499.00, "units": 8},
+  {"product": "Order Beta", "category": "Retail", "price": 129.00, "units": 42},
+  {"product": "Order Gamma", "category": "Online", "price": 89.50, "units": 17},
+  {"product": "Order Delta", "category": "Wholesale", "price": 259.00, "units": 12}
+]

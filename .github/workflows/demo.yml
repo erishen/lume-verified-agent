@@ -324,6 +324,46 @@ jobs:
             echo "OK: evaluation REJECT — chain intact, task does NOT meet criteria (full evidence != correct agent)"
           fi
 
+      - name: Data boundary — native CSV/JSON ingestion (schema auto-detect + version management)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          # ① 原生 CSV 摄取 → Schema 自动识别 → 版本指纹；程序过三后端 gate
+          node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales || { echo "::error::ingest csv failed"; exit 1; }
+          LUME_BIN=../lume-core/bin/lume-core bash scripts/gate.sh programs/analyze-external.lume | grep -q "gate: PASS" || { echo "::error::external gate failed"; exit 1; }
+          echo "OK: CSV ingest -> schema auto-detect -> gate PASS"
+          # ② 外部业务数据 demo：链条 INTACT + 独立 Evaluator ACCEPT（data_source 版本指纹）
+          make clean >/dev/null 2>&1 || true
+          DS=$(python3 -c "import json; m=json.load(open('data/manifest.json'))['current']; d={'path':'data/generated/sales.lume','version':m['version'],'sha256':m['module_sha256'],'source_sha256':m['source_sha256'],'schema':m['schema'],'rows':m['rows'],'aggregates':m['aggregates'],'source':m['source']}; print(json.dumps(d,ensure_ascii=False))")
+          PROG=programs/analyze-external.lume DATA_SOURCE_JSON="$DS" LUME_EVALUATE=1 LUME_CRITERIA=evaluator/acceptance-external.json bash scripts/agent-run.sh >/tmp/ext.log 2>&1 || { echo "::error::external run failed"; cat /tmp/ext.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::external contract broken"; exit 1; }
+          node evaluator/evaluate.mjs "$EV" --criteria evaluator/acceptance-external.json -o "$EV" >/dev/null 2>&1 || { echo "::error::external evaluation should ACCEPT"; exit 1; }
+          echo "OK: external data -> chain INTACT + evaluation ACCEPT"
+          # ③ 外部反例：错误数据源（orders）→ 链条 INTACT 但 Evaluator REJECT
+          make clean >/dev/null 2>&1 || true
+          node scripts/ingest-data.mjs --src data/raw/orders.json --name orders >/dev/null 2>&1 || { echo "::error::ingest json failed"; exit 1; }
+          DS=$(python3 -c "import json; m=json.load(open('data/manifest.json'))['current']; d={'path':'data/generated/orders.lume','version':m['version'],'sha256':m['module_sha256'],'source_sha256':m['source_sha256'],'schema':m['schema'],'rows':m['rows'],'aggregates':m['aggregates'],'source':m['source']}; print(json.dumps(d,ensure_ascii=False))")
+          PROG=programs/analyze-external-wrong.lume DATA_SOURCE_JSON="$DS" LUME_EVALUATE=1 LUME_CRITERIA=evaluator/acceptance-external.json bash scripts/agent-run.sh >/tmp/ext-wrong.log 2>&1 || { echo "::error::external wrong run failed"; cat /tmp/ext-wrong.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::external wrong contract broken"; exit 1; }
+          if node evaluator/evaluate.mjs "$EV" --criteria evaluator/acceptance-external.json -o "$EV" >/dev/null 2>&1; then
+            echo "::error::external evaluator should REJECT wrong source"; exit 1
+          else
+            echo "OK: external wrong source -> chain INTACT + evaluation REJECT"
+          fi
+          # ④ 数据源版本管理：改原始 CSV → version 变化 → 旧快照保留
+          node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null 2>&1
+          V1=$(python3 -c "import json; print(json.load(open('data/manifest.json'))['current']['version'])")
+          cp data/raw/sales.csv /tmp/sales.csv.bak
+          echo "New Product,Home,19.99,500" >> data/raw/sales.csv
+          node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null 2>&1
+          V2=$(python3 -c "import json; print(json.load(open('data/manifest.json'))['current']['version'])")
+          cp /tmp/sales.csv.bak data/raw/sales.csv
+          node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null 2>&1
+          [ "$V1" != "$V2" ] || { echo "::error::data source version should change"; exit 1; }
+          ls data/versions/ | grep -q "sales-$V1" && ls data/versions/ | grep -q "sales-$V2" || { echo "::error::version snapshot missing"; exit 1; }
+          echo "OK: data-source versioning ($V1 -> $V2, snapshots retained)"
+
       - name: P2 Attestation (signing-oracle, private key isolated)
         run: |
           make clean >/dev/null 2>&1 || true
