@@ -242,6 +242,23 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
   `448ced59`），可追溯数据源选错。
 - `make demo-external-version`：演示版本管理（改原始 CSV → version 变化 → 快照保留）。
 
+## Agent 身份认证（Authentication 层）
+
+`make demo-auth` —— **把「谁在执行」从身份声明升级为可验证的身份认证**（评审技术问题 #1）：
+
+- **身份密钥**：`auth/agent-auth.mjs keygen` 生成 Agent 身份密钥对（Ed25519）——私钥
+  `build/agent.key`（chmod 600，仅属主），公钥可发布。
+- **短期执行凭证**：`auth/agent-auth-bind.mjs` 从 plan 为每个工具调用派生 tool-level
+  capability（`<permission>:<scope>`，如 `read:data/sample.lume` / `exec:programs/analyze.lume`），
+  用身份私钥签发 `{agent_id, task, capabilities[], issued_at, expires_at, nonce}`（`LUME_AUTH_TTL`
+  默认 300s）——**凭证会过期**。
+- **逐工具认证**：每个工具调用要求「凭证**签名有效** + **未过期** + **capability 覆盖 scope**」；
+  结果写 `evidence.agent.authentication`（`verified` + `signature_valid` + `not_expired` +
+  `per_tool[]` 逐工具 capability + `public_key`）——**第三方可重跑 bind 对比**。
+- **反例 `make demo-auth-expired`**：凭证过期（`LUME_AUTH_TTL=-1`）→ 所有工具**认证失败**——
+  **身份不是声明**：即使 evidence 声称是某 Agent，拿不出未过期、签名有效、capability 覆盖 scope
+  的凭证，第三方验 auth 即失败。
+
 > **参考实现 / demo，非生产。** 不是业务正确性证明，也不是形式化验证——它表达的是
 > **在 AI Agent 生成代码之后，如何建立可信的执行与交付体系**（文章第四阶段「Verified Agent」）。
 
@@ -321,6 +338,12 @@ make demo-external-wrong-source
 
 # 数据源版本管理：改原始 CSV → version 变化 → 快照保留
 make demo-external-version
+
+# Agent 身份认证：身份密钥 + 短期凭证 + tool-level capability → evidence.authentication
+make demo-auth
+
+# 身份认证反例：凭证过期 → 工具未认证（身份不是声明）
+make demo-auth-expired
 
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
 make demo-attest

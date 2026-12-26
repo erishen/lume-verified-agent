@@ -291,6 +291,26 @@ references / single root / single sink / synthetic markers). The web demo's
 - `make demo-external-version`: demonstrates version management (modify raw CSV → version changes →
   snapshot retained).
 
+## Agent authentication (Authentication layer)
+
+`make demo-auth` — **upgrades "who is executing" from an identity declaration to verifiable
+identity authentication** (review technical issue #1):
+
+- **Identity key**: `auth/agent-auth.mjs keygen` generates the agent's identity keypair (Ed25519) —
+  private key `build/agent.key` (chmod 600, owner-only), public key publishable.
+- **Short-lived credential**: `auth/agent-auth-bind.mjs` derives a tool-level capability
+  (`<permission>:<scope>`, e.g. `read:data/sample.lume` / `exec:programs/analyze.lume`) for each
+  tool call from the plan, and signs `{agent_id, task, capabilities[], issued_at, expires_at, nonce}`
+  with the identity private key (`LUME_AUTH_TTL`, default 300s) — **the credential expires**.
+- **Per-tool authentication**: each tool call requires "credential **signature valid** + **not
+  expired** + **capability covers the scope**"; the result is written to
+  `evidence.agent.authentication` (`verified` + `signature_valid` + `not_expired` + `per_tool[]`
+  per-tool capability + `public_key`) — **a third party can re-run the bind to compare**.
+- **Counter-example `make demo-auth-expired`**: expired credential (`LUME_AUTH_TTL=-1`) → all tool
+  calls **fail authentication** — **identity is not a declaration**: even if the evidence claims it
+  is a given agent, without an unexpired, validly-signed, scope-covering credential a third party's
+  auth check fails.
+
 > **Reference implementation / demo, not production.** It is not a proof of
 > business correctness and it is not formal verification — what it expresses is
 > **how to build a trustworthy execution-and-delivery system for AI-Agent-generated
@@ -382,6 +402,12 @@ make demo-external-wrong-source
 
 # Data-source versioning: modify raw CSV -> version changes -> snapshot retained
 make demo-external-version
+
+# Agent authentication: identity key + short-lived credential + tool-level capability -> evidence.authentication
+make demo-auth
+
+# Authentication counter-example: expired credential -> tool calls NOT authenticated (identity is not a declaration)
+make demo-auth-expired
 
 # P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
 make demo-attest

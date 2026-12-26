@@ -16,6 +16,8 @@
 #   make demo-external      # External data: ingest sales.csv -> agent run -> chain INTACT + ACCEPT
 #   make demo-external-wrong-source  # External counter-example: wrong data source -> chain INTACT + REJECT
 #   make demo-external-version  # Data-source versioning: modify raw -> version changes -> snapshot retained
+#   make demo-auth          # Agent authentication: identity key + short-lived credential + capability -> evidence.authentication
+#   make demo-auth-expired  # Authentication counter-example: expired credential -> tool calls NOT authenticated
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-attest-remote # P2: remote signing-oracle (HTTP, private key server-side) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
@@ -25,7 +27,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -165,6 +167,21 @@ demo-external-version:
 	node scripts/ingest-data.mjs --src data/raw/sales.csv --name sales >/dev/null; \
 	echo "version before: $$V1  after-append: $$V2  (changed=$$([ "$$V1" != "$$V2" ] && echo yes || echo no))"
 	@echo "snapshots: "; ls data/versions/ | head -6
+
+# 身份认证（Authentication 层）：Agent 身份密钥 + 短期执行凭证 + tool-level capability。
+# 每个工具调用要求「凭证签名有效 + 未过期 + capability 覆盖 scope」→ evidence.agent.authentication。
+demo-auth:
+	@echo "Agent authentication: identity key + short-lived credential + tool-level capability -> evidence.agent.authentication"
+	@LUME_AUTH_TTL=300 bash $(S)/agent-run.sh >/tmp/auth-run.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; ok=all(t['verified'] for t in a['per_tool']); print('AUTH OK' if ok else 'AUTH FAIL', '- credential sig=%s expiry=%s, %d tool calls all authenticated' % (a['signature_valid'], a['not_expired'], len(a['per_tool']))); [print('  tool', t['seq'], t['name'], 'capability='+t['capability'], 'OK' if t['verified'] else 'FAIL') for t in a['per_tool']]"
+
+# 身份认证反例：凭证过期（ttl=-1）→ 所有工具认证失败（第三方重跑 bind 可见）
+demo-auth-expired:
+	@echo "Agent authentication counter-example: expired credential -> tool calls NOT authenticated"
+	@LUME_AUTH_TTL=-1 bash $(S)/agent-run.sh >/tmp/auth-exp.log 2>&1
+	@node auth/agent-auth-bind.mjs --ttl -1 >/dev/null 2>&1 && echo "UNEXPECTED AUTH OK" || echo "AUTH FAIL — expired credential, tool calls not authenticated (identity is not just a declaration)"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; print('evidence authentication: verified=%s (expired credential -> verified=False, third party can re-run bind to confirm)' % a['verified'])"
 
 # P2 Attestation（L2，签名预言机方案 A）：私钥隔离（预言机进程持私钥，Ed25519 签 evidence）
 # → 外部公钥独立验证（第三方可验）。LUME_ATTESTATION=1 升级 L0/L1 → L2。

@@ -110,6 +110,7 @@ agent.chain =
 | Attestation（L2 签名预言机） | `LUME_ATTESTATION=1` → `attestation/keygen.mjs`（Ed25519 keypair，私钥 chmod 600）+ `attestation/signing-oracle.mjs`（**本地独立进程**持私钥，对 evidence canonical Ed25519 签名，附加 `evidence.attestation`）+ `attestation/signing-oracle-server.mjs`（**远端 HTTP 签名服务**，私钥只在服务端进程/文件，`POST /sign` + `GET /pubkey`）+ `attestation/oracle-client.mjs`（HTTP 客户端，只 POST evidence 收签名，**从不接触私钥**）+ `attestation/verify-attestation.mjs`（外部公钥独立验证 + 重算 signed_payload_sha）；篡改 → 断；`make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP） | `attestation/` + `run-verified.sh` |
 | 独立 Evaluator（任务交付可验证） | `evaluator/acceptance-criteria.json`（**预定义验收标准**，独立于 Agent 决策）+ `evaluator/evaluate.mjs`（**独立 Evaluator**：不信任 Agent 判断，独立解析 output.stdout 指标对照验收标准，产出 `evidence.evaluation`（附加字段，`evaluator: independent-evaluator`）；`LUME_EVALUATE=1` 自动接入；第三方可重跑 evaluator 对比 verdict）+ `data/wrong-sample.lume` + `programs/analyze-wrong.lume`（**反例**：错误数据源 → 链条 INTACT + evaluator REJECT，完整 Evidence ≠ 正确 Agent）；`make demo-eval` / `make demo-eval-wrong-source` | `evaluator/` + `data/` + `programs/` |
 | 数据输入边界（原生 CSV/JSON） | `scripts/ingest-data.mjs`（读**原生 CSV/JSON** → **Schema 自动识别**（string/int/float）→ 归一化 lume 平行数组模块（`data/generated/<name>.lume`，浮点统一带小数点保证三后端一致）→ **独立聚合**（`manifest.aggregates`：rows/total_units/mean_price）→ **内容寻址版本快照**（`data/versions/<name>-<v>/`，`version=sha256(source+schema)`，改源 → version 变 → 旧快照保留））+ `data/raw/sales.csv` + `data/raw/orders.json`（真实业务数据）+ `programs/analyze-external.lume`（import 生成模块）+ `programs/analyze-external-wrong.lume`（**反例**：错误数据源 orders → 链条 INTACT + evaluator REJECT，版本指纹可追溯）+ `evaluator/acceptance-external.json`（外部验收标准）；`make ingest-data` / `demo-external` / `demo-external-wrong-source` / `demo-external-version` | `scripts/` + `data/raw/` + `programs/` + `evaluator/` |
+| Agent 身份认证（Authentication 层） | `auth/agent-auth.mjs`（**身份密钥** Ed25519 keygen + **短期执行凭证** issue（签名 {agent_id, task, capabilities[], issued_at, expires_at, nonce}）+ **verify**（公钥验签 + 未过期 + capability 覆盖 scope））+ `auth/agent-auth-bind.mjs`（从 plan 派生 tool-level capability（`<permission>:<scope>`）→ 签发凭证 → 逐工具验证 → `build/auth-binding.json` → `evidence.agent.authentication`（`verified`/`signature_valid`/`not_expired`/`per_tool[]`/`public_key`）；`LUME_AUTH_TTL` 默认 300s；**反例** `LUME_AUTH_TTL=-1`（凭证过期 → 工具未认证，第三方重跑 bind 可见）；`make demo-auth` / `demo-auth-expired` | `auth/` + `agent-run.sh` + `run-verified.sh` + `contracts/verify-contract.py` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -141,6 +142,13 @@ agent.chain =
 - **A. Policy Enforcement（执行前授权）**：**已实现**（见 §5）——`authorized` 由
   policy-engine 在执行前实际判定，未授权拦截（无副作用）+ denial 记录。待进一步：
   更细粒度策略（按工具/角色/数据分类）、策略版本化、denial 审计策略审计日志。
+- **A5. Agent 身份认证（Authentication 层）**：**已实现**（见 §5）——身份密钥（Ed25519，
+  私钥 chmod 600）+ **短期执行凭证**（签名 {agent_id, task, capabilities[], issued_at,
+  expires_at, nonce}，`LUME_AUTH_TTL` 默认 300s）+ **tool-level capability**（`<permission>:<scope>`），
+  逐工具验证「签名有效 + 未过期 + capability 覆盖 scope」→ `evidence.agent.authentication`；
+  `make demo-auth` / `demo-auth-expired`（凭证过期 → 工具未认证）。待进一步：**身份密钥与运行
+  环境隔离**（密钥守卫/HSM/TEE）、凭证**轮换与撤销**、capability **细粒度到数据行/列**、
+  外部 CA 签发（非自签）。
 - **A2. Human-in-the-loop 审批**：**已实现**（见 §5）——approval 事件绑定
   `run_id + event_id + input_hash`，防审批后参数替换。待进一步：多级审批、审批超时/撤回、
   审批人与执行人隔离（四眼原则）。
