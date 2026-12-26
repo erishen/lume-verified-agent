@@ -216,11 +216,28 @@ Ed25519-signs the evidence. Two isolation tiers:
   Honest scope: local process/file isolation = a **reference implementation**; true cross-machine /
   hardware-level isolation needs a TEE (`docs/design-p2.md` §3 scheme B remains a design).
 
+## Independent Evaluator (task delivery verifiable)
+
+`make demo-eval` — advances **"execution process auditable" → "task delivery verifiable"**
+(the review's strategic core):
+
+- **Predefined acceptance criteria**: `evaluator/acceptance-criteria.json` (e.g. rows=5 /
+  total_units=710 / mean_price∈[100,200]), **independent of agent decisions**.
+- **Independent evaluator**: `evaluator/evaluate.mjs` — **does not trust the agent's planning /
+  tool_calls judgment**; independently parses the execution metrics from `evidence.output.stdout`,
+  checks them against the criteria, and writes `evidence.evaluation` (additive field,
+  `verdict: accept|reject` + per-check + `evaluator: independent-evaluator`). With `LUME_EVALUATE=1`,
+  `run-verified.sh` auto-integrates it; a third party can re-run the evaluator to compare the verdict.
+- **Counter-example `make demo-eval-wrong-source`**: the agent uses a **wrong data source**
+  (`data/wrong-sample.lume`, structurally valid, gate passes) — the chain is **intact**
+  (authorization + tool_calls + hashes + gate pass + execute ok, CONTRACT INTACT), but the
+  independent evaluator judges **REJECT** (mean_price=899.5 outside [100,200]) — **full evidence
+  ≠ correct agent** (the "decision correctness" gap: an intact chain does not mean the task is right).
+
 ## Event-level evidence
 
 The single task-level audit record is decomposed into an independent **event
 sequence** (`evidence.events[]`), each event owning:
-
 ```
 event_id (unique) · parent_event_id (DAG link, null for the root)
 sequence (monotonic) · type (planning | tool_call | codegen | verify |
@@ -326,6 +343,12 @@ make fuzz-contract
 
 # P2 host-agent real integration: host real tools -> contract-consistent evidence -> verify-contract
 make host-demo
+
+# Evaluator: predefined acceptance criteria -> independent evaluator (task delivery verifiable)
+make demo-eval
+
+# Evaluator counter-example: wrong data source -> chain intact but evaluator REJECT (full evidence != correct agent)
+make demo-eval-wrong-source
 
 # P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
 make demo-attest

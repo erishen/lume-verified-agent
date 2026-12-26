@@ -137,6 +137,19 @@ def main(evf):
         chk(bool(rd.get("resume_from")), "recov.checkpoint", "resume_from last good event")
         chk(retried and retried[0].get("output", {}).get("exit") == 0, "recov.success", "retry exit 0")
 
+    # EV-1 独立 Evaluator（若存在 evaluation）：verdict 与 checks 逻辑一致（自洽）；
+    # 第三方独立验证 = 重跑 evaluator/evaluate.mjs 对比 verdict。
+    evl = e.get("evaluation")
+    if evl:
+        checks = evl.get("checks") or []
+        chk(evl.get("evaluator") == "independent-evaluator", "eval.evaluator", "independent evaluator")
+        chk(bool(evl.get("criteria_id")), "eval.criteria", "criteria_id bound")
+        chk(bool(checks), "eval.checks", "acceptance checks present")
+        all_ok = bool(checks) and all(c.get("ok") is True for c in checks)
+        chk(evl.get("verdict") == ("accept" if all_ok else "reject"), "eval.verdict",
+            "verdict consistent with checks (accept iff all ok)")
+        chk(all(c.get("actual") is not None for c in checks), "eval.actual", "actual metrics parsed")
+
     print("CONTRACT INTACT — evidence satisfies the language-agnostic contract" if ok
           else "CONTRACT BROKEN at one or more invariants")
     return 0 if ok else 1
