@@ -181,6 +181,25 @@ planning (agent-001 根)
 
 ## 事件级 Evidence
 
+- 强度分层：L0 tamper-evident（默认）→ L1 HMAC（`LUME_EVIDENCE_KEY`）→ L2 attested（本实现）；
+  `make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP）。诚实口径：本机进程/
+  文件隔离 = **参考实现**；真正跨机器 / 硬件级隔离需 TEE（`docs/design-p2.md` §3 方案 B 仍为设计）。
+
+## 独立 Evaluator（任务交付可验证）
+
+`make demo-eval` —— **把「执行过程可审计」推进到「任务交付可验证」**（评审战略建议核心）：
+
+- **预定义验收标准**：`evaluator/acceptance-criteria.json`（如 rows=5 / total_units=710 /
+  mean_price∈[100,200]），**独立于 Agent 决策**。
+- **独立 Evaluator**：`evaluator/evaluate.mjs`——**不信任 Agent 的 planning/tool_calls 判断**，
+  独立解析 `evidence.output.stdout` 的执行指标，对照验收标准判定，产出 `evidence.evaluation`
+  （附加字段，`verdict: accept|reject` + 逐项检查 + `evaluator: independent-evaluator`）。
+  `LUME_EVALUATE=1` 时 `run-verified.sh` 自动接入；第三方可独立重跑 evaluator 对比 verdict。
+- **反例 `make demo-eval-wrong-source`**：Agent 用**错误数据源**（`data/wrong-sample.lume`，
+  结构合法、gate pass）——链条**完整**（授权+工具调用+哈希+gate pass+execute ok，CONTRACT INTACT），
+  但独立 Evaluator 判定 **REJECT**（mean_price=899.5 超 [100,200]）——**完整 Evidence ≠ 正确 Agent**
+  （评审「决策正确性」：链条完整不等于任务正确）。
+
 把单条任务审计记录分解为**独立事件序列**（`evidence.events[]`），每个事件拥有：
 
 ```
@@ -270,6 +289,12 @@ make fuzz-contract
 
 # P2 宿主 Agent 真实接入：宿主真实工具 → 契约一致 evidence → verify-contract 独立校验
 make host-demo
+
+# Evaluator：预定义验收标准 → 独立 Evaluator 判定（任务交付可验证）
+make demo-eval
+
+# Evaluator 反例：错误数据源 → 链条完整但 evaluator REJECT（完整 Evidence ≠ 正确 Agent）
+make demo-eval-wrong-source
 
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
 make demo-attest

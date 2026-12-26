@@ -305,6 +305,25 @@ jobs:
           python3 contracts/verify-contract.py build/host-evidence.json | grep -q "CONTRACT INTACT" || { echo "::error::host evidence failed contract"; exit 1; }
           echo "OK: host agent real tool_calls -> contract-consistent evidence (third-party verifiable)"
 
+      - name: Evaluator — task delivery verifiable (acceptance criteria + wrong-source counter-example)
+        run: |
+          make clean >/dev/null 2>&1 || true
+          # ① 正确数据源 → evaluation ACCEPT（链条 INTACT + evaluation accept）
+          LUME_EVALUATE=1 bash scripts/agent-run.sh >/dev/null 2>&1 || { echo "::error::eval run failed"; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::eval contract broken"; exit 1; }
+          node evaluator/evaluate.mjs "$EV" -o "$EV" >/dev/null 2>&1 && echo "OK: evaluation ACCEPT (task meets acceptance criteria)"
+          # ② 反例：错误数据源 → 链条 INTACT 但 evaluator REJECT（完整 Evidence ≠ 正确 Agent）
+          make clean >/dev/null 2>&1 || true
+          LUME_EVALUATE=1 PROG=programs/analyze-wrong.lume bash scripts/agent-run.sh >/tmp/eval-wrong.log 2>&1 || { echo "::error::wrong-source run failed"; cat /tmp/eval-wrong.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::wrong-source contract broken"; exit 1; }
+          if node evaluator/evaluate.mjs "$EV" -o "$EV" >/dev/null 2>&1; then
+            echo "::error::evaluator should REJECT wrong source"; exit 1
+          else
+            echo "OK: evaluation REJECT — chain intact, task does NOT meet criteria (full evidence != correct agent)"
+          fi
+
       - name: P2 Attestation (signing-oracle, private key isolated)
         run: |
           make clean >/dev/null 2>&1 || true

@@ -108,6 +108,7 @@ agent.chain =
 | 多 Agent 协作（真实） | `LUME_MULTI_AGENT=1` → Agent A 主链 + Agent B 独立复核（真实 gate）+ 权限隔离（allow-verify-only 不继承 execute）+ result 多 parent 汇聚；`evidence.dag.synthetic=false`（真实事件 DAG）；verify-chain 校验根/汇聚/隔离；`make demo-multi` | `run-verified.sh` + `verify-chain.sh` |
 | 跨语言契约（P2） | `contracts/evidence.schema.json` + `contracts/chain-invariants.md`（语言无关契约）+ `contracts/verify-contract.py`（独立重算校验器）+ `contracts/fuzz-contract.mjs`（**属性测试**：随机程序（多非法形态）fuzz 三参考栈，canonical/source_sha256/gate_verdict 三栈字节一致 + 契约全绿 + attestation 抽样（附加字段）契约仍 INTACT）+ `adapters/js/reference-adapter.mjs`（Node/JS）+ `adapters/ts/reference-adapter.mts`（TypeScript）+ `adapters/rust/`（Rust，均**非 lume-core 栈**）+ `adapters/host/host-adapter.mjs`（**宿主 Agent 真实接入**：真实工具读文件/写程序/执行 → 真实 tool_calls（host-agent/host-tools）→ 契约一致 evidence，`make host-demo`）；lume 栈 evidence 带 `contract`+`source`（可独立重算）；`make contract` 验证 **JS / TS / Rust / lume 四栈**产出**同一契约**、契约校验器全绿、篡改断契约；`make fuzz-contract` 属性测试全绿 | `contracts/` + `adapters/js/` + `adapters/ts/` + `adapters/rust/` + `adapters/host/` |
 | Attestation（L2 签名预言机） | `LUME_ATTESTATION=1` → `attestation/keygen.mjs`（Ed25519 keypair，私钥 chmod 600）+ `attestation/signing-oracle.mjs`（**本地独立进程**持私钥，对 evidence canonical Ed25519 签名，附加 `evidence.attestation`）+ `attestation/signing-oracle-server.mjs`（**远端 HTTP 签名服务**，私钥只在服务端进程/文件，`POST /sign` + `GET /pubkey`）+ `attestation/oracle-client.mjs`（HTTP 客户端，只 POST evidence 收签名，**从不接触私钥**）+ `attestation/verify-attestation.mjs`（外部公钥独立验证 + 重算 signed_payload_sha）；篡改 → 断；`make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP） | `attestation/` + `run-verified.sh` |
+| 独立 Evaluator（任务交付可验证） | `evaluator/acceptance-criteria.json`（**预定义验收标准**，独立于 Agent 决策）+ `evaluator/evaluate.mjs`（**独立 Evaluator**：不信任 Agent 判断，独立解析 output.stdout 指标对照验收标准，产出 `evidence.evaluation`（附加字段，`evaluator: independent-evaluator`）；`LUME_EVALUATE=1` 自动接入；第三方可重跑 evaluator 对比 verdict）+ `data/wrong-sample.lume` + `programs/analyze-wrong.lume`（**反例**：错误数据源 → 链条 INTACT + evaluator REJECT，完整 Evidence ≠ 正确 Agent）；`make demo-eval` / `make demo-eval-wrong-source` | `evaluator/` + `data/` + `programs/` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -174,6 +175,10 @@ agent.chain =
   canonical/source_sha256/gate_verdict 三栈字节一致 + 契约全绿——四栈互认从固定样例升级为
   任意输入成立。**宿主 Agent 真实接入**（`make host-demo`）：宿主用真实工具完成数据分析 →
   真实 tool_calls（host-agent/host-tools）→ 契约一致 evidence——第三方可独立验证宿主真实活动。
+  **独立 Evaluator**（`make demo-eval`）：预定义验收标准（`evaluator/acceptance-criteria.json`）+
+  独立 Evaluator（`evaluator/evaluate.mjs`，不信任 Agent 判断）判定任务结果 → `evidence.evaluation`；
+  **反例 `make demo-eval-wrong-source`**：错误数据源 → 链条 INTACT + evaluator REJECT——完整
+  Evidence ≠ 正确 Agent（把「执行可审计」推进到「任务交付可验证」）。
 
 > **P2 进度**：设计文档 `docs/design-p2.md`（跨语言 Adapter + Attestation）；**跨语言契约已实现**
 > （§5 E：`contracts/` + `adapters/js/` + `adapters/ts/` + `adapters/rust/`，`make contract` 四栈全绿）；

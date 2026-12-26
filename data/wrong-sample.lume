@@ -1,0 +1,9 @@
+// data/wrong-sample.lume — 反例：Agent 选错的「错误数据源」。
+// 结构与 sample.lume 同构（合法，gate 能过），但数值不满足验收标准
+// （PRICES 均值远超 acceptance-criteria 的 [100,200] 范围）。
+// 用于 demo-eval-wrong-source：链条完整（授权+工具调用+哈希+gate pass+execute ok），
+// 但独立 Evaluator 用预定义验收标准判定 reject——完整 Evidence ≠ 正确 Agent。
+export let PRODUCTS: string[] = ["Deluxe Widget", "Premium Gadget", "Luxury Tool"];
+export let CATEGORIES: string[] = ["Premium", "Premium", "Luxury"];
+export let PRICES: float[] = [999.99, 899.50, 799.00];
+export let UNITS: int[] = [10, 5, 3];

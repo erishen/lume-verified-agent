@@ -413,4 +413,15 @@ if [ "${LUME_ATTESTATION:-0}" = "1" ]; then
     fi
   fi
 fi
+# Evaluator（任务交付可验证）：LUME_EVALUATE=1 时，独立 Evaluator 对执行结果
+# 用预定义验收标准（evaluator/acceptance-criteria.json）独立判定——不信任 Agent 判断。
+# 附加 evidence.evaluation；即使链条完整，若结果不满足验收标准 → REJECT（完整 Evidence ≠ 正确 Agent）。
+if [ "${LUME_EVALUATE:-0}" = "1" ]; then
+  node "$HERE/evaluator/evaluate.mjs" "$EV" -o "$EV" >/dev/null 2>&1
+  if [ "$?" = "0" ]; then
+    echo "  evaluated : independent evaluator ACCEPT (task meets acceptance criteria)"
+  else
+    echo "  evaluated : independent evaluator REJECT (chain intact, task does NOT meet acceptance criteria)" >&2
+  fi
+fi
 echo "exit_code=$rc"

@@ -10,6 +10,8 @@
 #   make contract           # P2: reference adapters (Node + TS + Rust) -> contract-consistent evidence -> verify-contract
 #   make fuzz-contract      # P2 property test: random programs -> js/ts/rust cross-stack canonical + contract
 #   make host-demo          # P2: host agent real tool_calls -> contract-consistent evidence -> verify-contract
+#   make demo-eval          # Evaluator: acceptance criteria -> independent evaluator ACCEPT
+#   make demo-eval-wrong-source  # Evaluator counter-example: wrong data source -> chain INTACT but REJECT
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-attest-remote # P2: remote signing-oracle (HTTP, private key server-side) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
@@ -19,7 +21,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -99,6 +101,22 @@ host-demo:
 	@echo "Host agent: real tool_calls (fs/spawn) -> contract-consistent evidence -> verify-contract"
 	@node adapters/host/host-adapter.mjs -o build/host-evidence.json
 	@python3 contracts/verify-contract.py build/host-evidence.json | tail -1
+
+# 独立 Evaluator（任务交付可验证）：预定义验收标准 → 独立 Evaluator 对执行结果独立判定。
+# 正确数据源 → evaluation ACCEPT（链条 INTACT + evaluation accept）。
+demo-eval:
+	@echo "Evaluator: acceptance criteria -> independent evaluator on execution result -> evidence.evaluation"
+	@LUME_EVALUATE=1 bash $(S)/agent-run.sh >/dev/null 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate.mjs "$$EV" -o "$$EV" >/dev/null 2>&1 && echo "EVALUATION ACCEPT — task meets acceptance criteria"
+
+# 反例：错误数据源（结构合法、gate pass、链条 INTACT），但独立 Evaluator 用预定义
+# 验收标准判定 REJECT——完整 Evidence ≠ 正确 Agent（评审「决策正确性」）。
+demo-eval-wrong-source:
+	@echo "Evaluator counter-example: wrong data source -> chain INTACT but evaluator REJECT"
+	@LUME_EVALUATE=1 PROG=programs/analyze-wrong.lume bash $(S)/agent-run.sh >/tmp/eval-wrong.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@node evaluator/evaluate.mjs "$$EV" -o "$$EV" >/dev/null 2>&1 && echo "UNEXPECTED ACCEPT" || echo "EVALUATION REJECT — chain intact, task does NOT meet acceptance criteria (full evidence != correct agent)"
 
 # P2 Attestation（L2，签名预言机方案 A）：私钥隔离（预言机进程持私钥，Ed25519 签 evidence）
 # → 外部公钥独立验证（第三方可验）。LUME_ATTESTATION=1 升级 L0/L1 → L2。

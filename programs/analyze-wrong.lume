@@ -1,0 +1,68 @@
+// programs/analyze-wrong.lume — Agent 生成的数据分析脚本（种子/脚本回放）。
+//
+// 任务：读取数据源（data/wrong-sample.lume 的平行数组），计算描述统计
+// （count / total units / mean price）与按类别聚合，打印报告。声明
+// //@semantic 不变量，过机器 gate（三后端 stdout 一致 + fuzz + 静态核对）。
+//
+//   LUME_BIN=<lume-core>/bin/lume-core <lume-core>/scripts/verify-ai-lume.sh programs/analyze-wrong.lume
+//
+// 平行数组（string[]/float[]/int[]）是 native 三后端一致的最稳表示
+// （struct 数组元素 . 字段访问在 native 有限制，故不用 Row[]）。
+// 契约：rows_nonempty 指 `count`（let 定义、print 输出）。
+
+//@semantic rows_nonempty: count >= 1
+
+import "../data/wrong-sample.lume" as data;
+
+let products: string[] = data.PRODUCTS;
+let categories: string[] = data.CATEGORIES;
+let prices: float[] = data.PRICES;
+let units: int[] = data.UNITS;
+
+let n = len(units);
+let total_units = 0;
+let total_price = 0.0;
+let i = 0;
+while (i < n) {
+  total_units = total_units + units[i];
+  total_price = total_price + prices[i];
+  i = i + 1;
+}
+let count = n;
+let mean_price = total_price / n;
+
+print("rows         = " + str(count));
+print("total_units  = " + str(total_units));
+print("mean_price   = " + str(mean_price));
+
+// 按类别聚合：先收集唯一 category（平行数组 push），再两层循环求和
+let cat_names: string[] = [];
+let j = 0;
+while (j < n) {
+  let c = categories[j];
+  let exists = false;
+  let k = 0;
+  while (k < len(cat_names)) {
+    if (cat_names[k] == c) { exists = true; }
+    k = k + 1;
+  }
+  if (!exists) { cat_names = push(cat_names, c); }
+  j = j + 1;
+}
+
+print("--- by category ---");
+let m = 0;
+while (m < len(cat_names)) {
+  let cnt = 0;
+  let un = 0;
+  let p = 0;
+  while (p < n) {
+    if (categories[p] == cat_names[m]) {
+      cnt = cnt + 1;
+      un = un + units[p];
+    }
+    p = p + 1;
+  }
+  print(cat_names[m] + ": " + str(cnt) + " items, " + str(un) + " units");
+  m = m + 1;
+}
