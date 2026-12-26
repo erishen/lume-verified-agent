@@ -176,10 +176,12 @@ to implementation — **contract-first + a reference adapter proving the contrac
   fuzzed through **three reference stacks** (JS/TS/Rust); asserts that for **any input** the `source`
   (canonical) / `source_sha256` / `gate_verdict` are **byte-identical** across stacks + the contract
   is green — upgrading "four-stack agreement" from a fixed sample to a **property test** (the contract
-  canonical is reproducible across languages for arbitrary input). Invalid programs (evil / unknown op /
-  malformed) are also rejected consistently across stacks (gate reject) with the contract still INTACT.
-  The lume stack (complete agent flow, different input model) is not fuzzed; verified contract-consistent
-  separately.
+  canonical is reproducible across languages for arbitrary input). Invalid programs across **many
+  shapes** (evil / unknown op / data missing, empty, strings, booleans, objects, nested, null / label
+  missing / non-string op) are also rejected consistently across stacks (gate reject) with the contract
+  still INTACT; **attestation sampling** (additive field) → the contract stays INTACT + verify-attestation
+  OK (proves attestation does not break the contract). The lume stack (complete agent flow, different
+  input model) is not fuzzed; verified contract-consistent separately.
 - Corresponds to `docs/design-p2.md` §2; Attestation (L2) remains a design (needs hardware /
   signing-service decision).
 
