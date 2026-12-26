@@ -158,7 +158,8 @@ agent.chain =
   `attestation/` Ed25519 签名预言机（私钥隔离，独立进程），`make demo-attest`；
   **远端签名服务（HTTP，私钥只在服务端）已实现**：`signing-oracle-server.mjs` +
   `oracle-client.mjs`，`make demo-attest-remote`——接口形态可替换为跨机器 / TEE；
-  TEE（硬件级私钥隔离）仍为设计（`docs/design-p2.md` §3 方案 B）。
+  **TEE 方案 B 已设计细化**（`docs/design-p2.md` §3.2.1：硬件选型 SGX/TDX/SEV-SNP/CCA/
+  Nitro Enclave + 远程证明流程 + non-exportable 私钥 + 度量绑定 + 防重放），无硬件不实现。
 - **E. 跨语言**：链条不变量与 `/evidence` 范式**与语言无关**；跨 Python/TS/Rust 或
   Claude Code/Codex 需各自实现验证 gate + 执行环境 + 证据采集适配器（非直接复用 Lume 验证）。
   **契约 + 参考 adapter 已实现**（见 §5）：`contracts/evidence.schema.json` +

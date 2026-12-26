@@ -129,28 +129,28 @@ interface VerificationAdapter {
 ```
 L0  tamper-evident      sha256 重算（默认）            —— 已实现
 L1  origin-verifiable   可选 HMAC-SHA256（LUME_EVIDENCE_KEY）—— 已实现
-L2  attested            私钥/度量离开执行环境          —— 设计（本文档）
+L2  attested            私钥/度量离开执行环境          —— 方案 A 已实现 / 方案 B 设计
 ```
 
 - **L0**：篡改者能重写源码+manifest 就能伪造。仅防意外/低级篡改。
 - **L1**：来源认证，但 key 与 runtime 同环境 → 密钥被环境攻破即失效。
 - **L2**：被证明的**执行环境本身**不可被进程内攻破（TEE）或私钥不落执行环境（签名预言机）。
 
-### 3.2 L2 两种方案（设计契约）
+### 3.2 L2 两种方案（方案 A 已实现 / 方案 B 设计）
 
 ```
-方案 A — Signing Oracle（远端签名，不依赖硬件）
+方案 A — Signing Oracle（远端签名，不依赖硬件）—— ✅ 已实现（7f349b1 / 390ba9a）
   Evidence ──▶ 签名服务（私钥隔离，不在执行环境）
                   │  签名 + 验证者公钥 + signed_payload_sha
                   ▼
   evidence.attestation = {
     algo: "signing-oracle",
-    signer: "https://attest.example.com",
+    signer: "https://attest.example.com",   // 参考实现：本地进程 / 远端 HTTP 服务
     key_id: "...",
-    signature: "...",            // HMAC/Ed25519，私钥在服务端
+    signature: "...",            // Ed25519，私钥在服务端（本地进程或远端 HTTP）
     signed_payload_sha: "..." }
 
-方案 B — TEE Remote Attestation（硬件证明）
+方案 B — TEE Remote Attestation（硬件证明）—— 📋 设计（无硬件，细化见 §3.2.1）
   Execution（enclave 内）──▶ 本地证明 quote（PCR/度量 + 代码哈希）
                                   ▼
   evidence.attestation = {
@@ -160,6 +160,44 @@ L2  attested            私钥/度量离开执行环境          —— 设计�
     measurement: { program_sha256, runtime_version },
     verifier: "attestation-service" }
 ```
+
+#### 3.2.1 方案 B（TEE）细化——硬件选型与远程证明流程（设计，未实现）
+
+**硬件选型**（主流 TEE 平台；无真实硬件 → 纯设计，不实现）：
+
+| 平台 | 机制 | 证明类型 | 适用/备注 |
+|---|---|---|---|
+| Intel SGX | CPU enclave | ECDSA/EPID quote | 需 SGX 硬件 + 驱动；较成熟 |
+| Intel TDX | VM 信任域 | TD quote | 较新；云厂商（Azure/阿里）支持 |
+| AMD SEV-SNP | VM 信任域 | SNP report | 支持较广（AWS/GCP/Azure） |
+| ARM CCA | Realm 管理 | RMM 证明 | 移动/嵌入；较新 |
+| AWS Nitro Enclave | 托管 enclave | attestation document | 云托管；常配合 KMS 解封私钥 |
+| Azure Confidential Computing | 托管 | SGX/SEV-SNP quote | 云托管；无需自管硬件 |
+
+**远程证明流程**（enclave 内签名 evidence）：
+
+```
+① TEE 启动 → enclave 生成 non-exportable 私钥（CPU 禁止导出）+ 本地证明 quote
+     quote 含：enclave 度量（代码哈希 + runtime 版本 + 公钥）+ 新鲜度（nonce/计数器）
+② evidence 组装 → 在 TEE 内对 canonical（去 signature/attestation）Ed25519 签名
+③ evidence.attestation = {
+     algo:"tee-quote", tee:"<SGX|SEV|CCA|...>", quote:"...",
+     measurement:{ program_sha256, runtime_version, public_key },
+     verifier:"attestation-service" }   // 附加字段，不改 events[]/chain（§3.3）
+④ 验证端：校验 quote（硬件签名 + 度量匹配 + 新鲜度）→ 用 quote 内绑定公钥验签 evidence
+```
+
+**关键属性**（对比方案 A）：
+- **私钥永不离开 TEE**（non-exportable）——比方案 A 的「服务端文件 chmod 600」更强；
+  方案 A 是**软件隔离**（私钥不落执行环境），方案 B 是**硬件隔离**（执行环境本身不可攻破）。
+- **度量绑定**：quote 的 measurement 绑定程序/运行时哈希——证明「签名的是被验证的那份代码」。
+- **防回滚/重放**：quote 含 nonce/新鲜度，验证端校验。
+- **接口一致**：`attestation` 结构同构（附加字段），验证端 L2 校验交给 attestation 验证器，
+  `verify-contract` / `verify-chain` 不因 L2 方案改变。
+
+**诚实口径**：无真实 TEE 硬件 / 云托管 → 方案 B 为纯设计，不实现。生产取舍——方案 A
+运维简单（一个签名服务），方案 B 更强但需硬件/托管 + 证明服务运维；TEE 的**度量新鲜度 /
+证明服务信任链**是独立课题。
 
 ### 3.3 Attestation 不改变证据链结构
 
