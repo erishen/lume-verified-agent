@@ -111,6 +111,7 @@ agent.chain =
 | 独立 Evaluator（任务交付可验证） | `evaluator/acceptance-criteria.json`（**预定义验收标准**，独立于 Agent 决策）+ `evaluator/evaluate.mjs`（**独立 Evaluator**：不信任 Agent 判断，独立解析 output.stdout 指标对照验收标准，产出 `evidence.evaluation`（附加字段，`evaluator: independent-evaluator`）；`LUME_EVALUATE=1` 自动接入；第三方可重跑 evaluator 对比 verdict）+ `data/wrong-sample.lume` + `programs/analyze-wrong.lume`（**反例**：错误数据源 → 链条 INTACT + evaluator REJECT，完整 Evidence ≠ 正确 Agent）；`make demo-eval` / `make demo-eval-wrong-source` | `evaluator/` + `data/` + `programs/` |
 | 数据输入边界（原生 CSV/JSON） | `scripts/ingest-data.mjs`（读**原生 CSV/JSON** → **Schema 自动识别**（string/int/float）→ 归一化 lume 平行数组模块（`data/generated/<name>.lume`，浮点统一带小数点保证三后端一致）→ **独立聚合**（`manifest.aggregates`：rows/total_units/mean_price）→ **内容寻址版本快照**（`data/versions/<name>-<v>/`，`version=sha256(source+schema)`，改源 → version 变 → 旧快照保留））+ `data/raw/sales.csv` + `data/raw/orders.json`（真实业务数据）+ `programs/analyze-external.lume`（import 生成模块）+ `programs/analyze-external-wrong.lume`（**反例**：错误数据源 orders → 链条 INTACT + evaluator REJECT，版本指纹可追溯）+ `evaluator/acceptance-external.json`（外部验收标准）；`make ingest-data` / `demo-external` / `demo-external-wrong-source` / `demo-external-version` | `scripts/` + `data/raw/` + `programs/` + `evaluator/` |
 | Agent 身份认证（Authentication 层） | `auth/agent-auth.mjs`（**身份密钥** Ed25519 keygen + **短期执行凭证** issue（签名 {agent_id, task, capabilities[], issued_at, expires_at, nonce}）+ **verify**（公钥验签 + 未过期 + capability 覆盖 scope））+ `auth/agent-auth-bind.mjs`（从 plan 派生 tool-level capability（`<permission>:<scope>`）→ 签发凭证 → 逐工具验证 → `build/auth-binding.json` → `evidence.agent.authentication`（`verified`/`signature_valid`/`not_expired`/`per_tool[]`/`public_key`）；`LUME_AUTH_TTL` 默认 300s；**反例** `LUME_AUTH_TTL=-1`（凭证过期 → 工具未认证，第三方重跑 bind 可见）；`make demo-auth` / `demo-auth-expired` | `auth/` + `agent-run.sh` + `run-verified.sh` + `contracts/verify-contract.py` |
+| 可信根强化（append-only + 只读存储 + 时间戳 + 密钥轮换） | `trustroot/append-log.mjs`（**append-only 哈希链事件日志**：`{seq, prev_hash, payload, hash}`，只追加不覆盖；verify 重算链，篡改任一条 → 断）+ `trustroot/evidence-store.mjs`（**外部只读 Evidence 存储**：写一次拒绝覆盖 + chmod 0444；verify 重算 sha256 + 只读位）+ `trustroot/trusted-ts.mjs`（**可信时间戳**：独立进程持 TS 密钥签 {evidence_sha, timestamp} → `evidence.trusted_timestamp`，Agent 无法伪造）+ `trustroot/keyring.mjs`（**密钥轮换/撤销**：`store/keys.json` 登记 active/rotated/revoked；rotate 生成新密钥标旧 rotated，revoke 标 revoked；verify 只认 active——rotated/revoked 签名不再受信）；`LUME_TRUSTROOT=1` / `LUME_TRUSTED_TS=1` 接入；`make demo-trustroot` / `demo-trustroot-tamper` / `demo-key-rotate` | `trustroot/` + `run-verified.sh` + `contracts/verify-contract.py` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -149,6 +150,13 @@ agent.chain =
   `make demo-auth` / `demo-auth-expired`（凭证过期 → 工具未认证）。待进一步：**身份密钥与运行
   环境隔离**（密钥守卫/HSM/TEE）、凭证**轮换与撤销**、capability **细粒度到数据行/列**、
   外部 CA 签发（非自签）。
+- **A6. 可信根强化**：**已实现**（见 §5）——append-only 事件日志（哈希链，只追加不覆盖，
+  篡改任一条历史 → 断链）+ 外部只读 Evidence 存储（写一次 + chmod 0444，verify 重算
+  sha256 + 只读位）+ 可信时间戳（独立进程持 TS 密钥签名，Agent 无法伪造）+ 签名密钥
+  轮换/撤销（keyring 只认 active；rotated/revoked 签名不再受信）；`make demo-trustroot` /
+  `demo-trustroot-tamper` / `demo-key-rotate`。待进一步：**外部权威时间源**（RFC 3161 时间戳
+  服务/区块链时间）、**远程认证存储**（S3/对象存储 + 版本化）、**多签名/门限签名**、
+  **硬件可信根**（TEE/HSM，方案 B）。
 - **A2. Human-in-the-loop 审批**：**已实现**（见 §5）——approval 事件绑定
   `run_id + event_id + input_hash`，防审批后参数替换。待进一步：多级审批、审批超时/撤回、
   审批人与执行人隔离（四眼原则）。

@@ -381,6 +381,36 @@ jobs:
             echo "OK: expired credential -> tool calls NOT authenticated (identity is not just a declaration)"
           fi
 
+      - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
+        run: |
+          make clean >/dev/null 2>&1 || true
+          rm -f build/append-log.jsonl; rm -rf store/evidence
+          # ① append-only 事件日志 + 只读 Evidence 存储 + 可信时间戳 → 契约 INTACT
+          LUME_TRUSTROOT=1 LUME_TRUSTED_TS=1 bash scripts/agent-run.sh >/tmp/tr.log 2>&1 || { echo "::error::trustroot run failed"; cat /tmp/tr.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::trustroot contract broken"; exit 1; }
+          node trustroot/append-log.mjs verify build/append-log.jsonl >/dev/null || { echo "::error::append-log broken"; exit 1; }
+          node trustroot/evidence-store.mjs verify "$EV" >/dev/null || { echo "::error::evidence-store broken"; exit 1; }
+          node trustroot/trusted-ts.mjs verify "$EV" >/dev/null || { echo "::error::trusted-ts invalid"; exit 1; }
+          echo "OK: trustroot — append-log INTACT + evidence-store INTACT (read-only) + trusted-timestamp VALID"
+          # ② 反例：篡改 append-log 历史 → 哈希链断（append-only 证明）
+          LUME_TRUSTROOT=1 bash scripts/agent-run.sh >/dev/null 2>&1 || true
+          python3 -c "import json; lines=open('build/append-log.jsonl').read().strip().split(chr(10)); d=json.loads(lines[0]); d['payload']['events']=[]; open('build/append-log.jsonl','w').write(chr(10).join([json.dumps(d)]+lines[1:]))"
+          if node trustroot/append-log.mjs verify build/append-log.jsonl >/dev/null 2>&1; then
+            echo "::error::tampered append-log should BREAK"; exit 1
+          else
+            echo "OK: tampered append-log -> hash chain BROKEN (append-only prevents silent rewrite)"
+          fi
+          # ③ 密钥轮换：rotated 密钥签名不再受信（keyring verify 拒绝）
+          rm -f store/keys.json build/attest.key build/attest.pub
+          node trustroot/keyring.mjs init >/dev/null 2>&1 || { echo "::error::keyring init failed"; exit 1; }
+          node trustroot/keyring.mjs rotate >/dev/null 2>&1 || { echo "::error::keyring rotate failed"; exit 1; }
+          if node trustroot/keyring.mjs verify /dev/null --key-id attest-key-1 >/dev/null 2>&1; then
+            echo "::error::rotated key should NOT be trusted"; exit 1
+          else
+            echo "OK: key rotation — attest-key-1 rotated, its signatures no longer trusted"
+          fi
+
       - name: P2 Attestation (signing-oracle, private key isolated)
         run: |
           make clean >/dev/null 2>&1 || true

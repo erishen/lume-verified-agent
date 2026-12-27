@@ -259,6 +259,27 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
   **身份不是声明**：即使 evidence 声称是某 Agent，拿不出未过期、签名有效、capability 覆盖 scope
   的凭证，第三方验 auth 即失败。
 
+## 可信根强化（评审技术问题 #2）
+
+`make demo-trustroot` —— **补可信根**：即使攻击者能控制运行环境改写 evidence，这些机制
+仍能发现（独立签名服务 + 只追加存储，不引入区块链）：
+
+- **append-only 事件日志**：`trustroot/append-log.mjs`——事件以**哈希链**追加写
+  （`{seq, prev_hash, payload, hash}`，`hash=sha256(prev_hash+canon(payload))`），只追加不覆盖；
+  `verify` 重算链，**篡改任一条历史 → 断链**（`make demo-trustroot-tamper`）。
+- **外部只读 Evidence 存储**：`trustroot/evidence-store.mjs`——evidence 写
+  `store/evidence/<run_id>.json`（**写一次**拒绝覆盖 + **chmod 0444 只读**）；`verify` 重算
+  sha256 + 检查只读位——改写运行环境后这里是**原始只读副本**，verify 即发现漂移。
+- **可信时间戳**：`trustroot/trusted-ts.mjs`——独立进程持 TS 密钥（Ed25519，chmod 600），对
+  `{evidence_sha, timestamp}` 签名，附加 `evidence.trusted_timestamp`——**Agent 无法伪造时间戳**。
+- **签名密钥轮换/撤销**：`trustroot/keyring.mjs`——密钥注册表 `store/keys.json`
+  （`active | rotated | revoked`）；`rotate` 生成新密钥并把旧密钥标 `rotated`，`revoke` 标
+  `revoked`；`verify` 只认 **active** 密钥——**rotated/revoked 密钥的 attestation 不再受信**
+  （`make demo-key-rotate`）。
+
+> 与 attestation 配合：签名预言机用 keyring 的 **active** 密钥签；验证方查 keyring——
+> 密钥可**轮换**、可**撤销**，签名身份可追溯。
+
 > **参考实现 / demo，非生产。** 不是业务正确性证明，也不是形式化验证——它表达的是
 > **在 AI Agent 生成代码之后，如何建立可信的执行与交付体系**（文章第四阶段「Verified Agent」）。
 
@@ -344,6 +365,15 @@ make demo-auth
 
 # 身份认证反例：凭证过期 → 工具未认证（身份不是声明）
 make demo-auth-expired
+
+# 可信根：append-only 事件日志 + 只读 Evidence 存储 + 可信时间戳
+make demo-trustroot
+
+# 可信根反例：篡改 append-log 历史 → 哈希链断
+make demo-trustroot-tamper
+
+# 签名密钥轮换/撤销：rotated/revoked 密钥签名不再受信
+make demo-key-rotate
 
 # P2 Attestation：签名预言机（Ed25519，私钥隔离）→ 外部公钥独立验证
 make demo-attest

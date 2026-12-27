@@ -18,6 +18,9 @@
 #   make demo-external-version  # Data-source versioning: modify raw -> version changes -> snapshot retained
 #   make demo-auth          # Agent authentication: identity key + short-lived credential + capability -> evidence.authentication
 #   make demo-auth-expired  # Authentication counter-example: expired credential -> tool calls NOT authenticated
+#   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
+#   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
+#   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
 #   make demo-attest        # P2: signing-oracle attestation (Ed25519, private key isolated) -> verify with pub key
 #   make demo-attest-remote # P2: remote signing-oracle (HTTP, private key server-side) -> verify with pub key
 #   make demo-reject     # must-reject path (counter-example fed back)
@@ -27,7 +30,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -182,6 +185,41 @@ demo-auth-expired:
 	@LUME_AUTH_TTL=-1 bash $(S)/agent-run.sh >/tmp/auth-exp.log 2>&1
 	@node auth/agent-auth-bind.mjs --ttl -1 >/dev/null 2>&1 && echo "UNEXPECTED AUTH OK" || echo "AUTH FAIL — expired credential, tool calls not authenticated (identity is not just a declaration)"
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; print('evidence authentication: verified=%s (expired credential -> verified=False, third party can re-run bind to confirm)' % a['verified'])"
+
+# 可信根强化（评审技术问题 #2）：append-only 事件日志 + 外部只读 Evidence 存储 + 可信时间戳。
+# LUME_TRUSTROOT=1 → 事件追加写（哈希链，不覆盖）+ evidence 写只读存储（写一次 + chmod 0444）；
+# LUME_TRUSTED_TS=1 → 可信时间戳（独立进程持 TS 密钥签名，Agent 无法伪造）。
+demo-trustroot:
+	@echo "Trust root: append-only event log + read-only evidence store + trusted timestamp"
+	@rm -f build/append-log.jsonl; rm -rf store/evidence
+	@LUME_TRUSTROOT=1 LUME_TRUSTED_TS=1 bash $(S)/agent-run.sh >/tmp/tr.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@node trustroot/append-log.mjs verify build/append-log.jsonl | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node trustroot/evidence-store.mjs verify "$$EV" | head -1
+	@EV=$$(ls -t evidence/*.json | head -1); node trustroot/trusted-ts.mjs verify "$$EV" | head -1
+
+# 可信根反例：篡改 append-log 历史 → 哈希链断（append-only 证明：历史不可事后改写）。
+demo-trustroot-tamper:
+	@echo "Trust-root counter-example: tamper append-log history -> hash chain breaks"
+	@rm -f build/append-log.jsonl; rm -rf store/evidence
+	@LUME_TRUSTROOT=1 bash $(S)/agent-run.sh >/dev/null 2>&1
+	@LUME_TRUSTROOT=1 bash $(S)/agent-run.sh >/dev/null 2>&1
+	@node trustroot/append-log.mjs verify build/append-log.jsonl | tail -1
+	@python3 -c "import json; lines=open('build/append-log.jsonl').read().strip().split(chr(10)); d=json.loads(lines[0]); d['payload']['events']=[]; open('build/append-log.jsonl','w').write(chr(10).join([json.dumps(d)]+lines[1:]))"
+	@node trustroot/append-log.mjs verify build/append-log.jsonl >/tmp/tr-tamper.out 2>&1; \
+	if [ $$? -eq 0 ]; then echo "UNEXPECTED INTACT"; else tail -1 /tmp/tr-tamper.out; echo "APPEND-LOG BROKEN — rewritten history detected (append-only prevents silent rewrite)"; fi
+
+# 签名密钥轮换/撤销（评审技术问题 #2）：keyring 登记 active/rotated/revoked，
+# rotated/revoked 密钥的 attestation 不再受信（第三方 keyring verify 拒绝）。
+demo-key-rotate:
+	@echo "Key rotation/revocation: keyring registers active/rotated/revoked; rotated key signatures rejected"
+	@rm -f store/keys.json build/attest.key build/attest.pub
+	@node trustroot/keyring.mjs init >/dev/null
+	@node trustroot/keyring.mjs rotate >/dev/null
+	@echo "--- keyring status (attest-key-1 rotated, attest-key-2 active) ---"
+	@node trustroot/keyring.mjs status
+	@echo "--- verify attestation with rotated key (must reject) ---"
+	@node trustroot/keyring.mjs verify /dev/null --key-id attest-key-1 2>&1 | tail -1 || true
 
 # P2 Attestation（L2，签名预言机方案 A）：私钥隔离（预言机进程持私钥，Ed25519 签 evidence）
 # → 外部公钥独立验证（第三方可验）。LUME_ATTESTATION=1 升级 L0/L1 → L2。

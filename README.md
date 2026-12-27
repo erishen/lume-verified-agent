@@ -311,6 +311,31 @@ identity authentication** (review technical issue #1):
   is a given agent, without an unexpired, validly-signed, scope-covering credential a third party's
   auth check fails.
 
+## Trust-root hardening (review technical issue #2)
+
+`make demo-trustroot` — **adds the trust root**: even if an attacker controls the runtime and
+rewrites evidence, these mechanisms still detect it (independent signing service + append-only
+store, without a blockchain):
+
+- **Append-only event log**: `trustroot/append-log.mjs` — events are appended as a **hash chain**
+  (`{seq, prev_hash, payload, hash}`, `hash=sha256(prev_hash+canon(payload))`), append-only, never
+  rewritten; `verify` recomputes the chain — **tampering with any history entry breaks it**
+  (`make demo-trustroot-tamper`).
+- **External read-only evidence store**: `trustroot/evidence-store.mjs` — evidence written to
+  `store/evidence/<run_id>.json` (**write-once** refuses overwrite + **chmod 0444 read-only**);
+  `verify` recomputes sha256 + checks the read-only bit — after a runtime compromise this is the
+  **original read-only copy**, and verify detects the drift.
+- **Trusted timestamp**: `trustroot/trusted-ts.mjs` — a separate process holds the TS key
+  (Ed25519, chmod 600) and signs `{evidence_sha, timestamp}`, attaching
+  `evidence.trusted_timestamp` — **the agent cannot forge the timestamp**.
+- **Key rotation/revocation**: `trustroot/keyring.mjs` — a key registry `store/keys.json`
+  (`active | rotated | revoked`); `rotate` generates a new key and marks the old `rotated`,
+  `revoke` marks it `revoked`; `verify` trusts only **active** keys — **rotated/revoked keys'
+  attestations are no longer trusted** (`make demo-key-rotate`).
+
+> Works with attestation: the signing oracle signs with the keyring's **active** key; the verifier
+> checks the keyring — keys can be **rotated** and **revoked**, and the signing identity is traceable.
+
 > **Reference implementation / demo, not production.** It is not a proof of
 > business correctness and it is not formal verification — what it expresses is
 > **how to build a trustworthy execution-and-delivery system for AI-Agent-generated
@@ -408,6 +433,15 @@ make demo-auth
 
 # Authentication counter-example: expired credential -> tool calls NOT authenticated (identity is not a declaration)
 make demo-auth-expired
+
+# Trust root: append-only event log + read-only evidence store + trusted timestamp
+make demo-trustroot
+
+# Trust-root counter-example: tamper append-log history -> hash chain breaks
+make demo-trustroot-tamper
+
+# Key rotation/revocation: rotated/revoked key signatures no longer trusted
+make demo-key-rotate
 
 # P2 Attestation: signing-oracle (Ed25519, private key isolated) -> verify with external pub key
 make demo-attest

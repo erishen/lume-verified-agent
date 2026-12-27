@@ -323,6 +323,9 @@ evidence = {
     "runtime": {"kind": "lume-core-interp", "agent_host_integration": "planned"},
     "chain": chain,
     "ran_at": int(ts),
+    # 可信根强化（评审技术问题 #2）：LUME_TRUSTROOT=1 时标记（append-only 日志 + 只读存储）
+    "trustroot": ({"run_id": run_id, "append_log": True, "store": True}
+                  if os.environ.get("LUME_TRUSTROOT") == "1" else None),
 }
 
 # 演进点②扩展：事件 DAG 视图（LUME_EVENT_DAG=1 或多 Agent）。
@@ -449,5 +452,24 @@ if [ "${LUME_EVALUATE:-0}" = "1" ]; then
   else
     echo "  evaluated : independent evaluator REJECT (chain intact, task does NOT meet acceptance criteria)" >&2
   fi
+fi
+# 可信根强化（评审技术问题 #2）：LUME_TRUSTROOT=1 → ① append-only 事件日志（哈希链，
+# 追加不改写）② 外部只读 Evidence 存储（写一次 + chmod 0444）。LUME_TRUSTED_TS=1 →
+# 可信时间戳（独立进程持 TS 密钥签名，Agent 无法伪造）。
+if [ "${LUME_TRUSTROOT:-0}" = "1" ]; then
+  RID="$(basename "$EV" .json)"   # run_id = evidence/<run_id>.json 文件名
+  python3 -c "import json; print(json.dumps({'run_id': '$RID', 'events': json.load(open('$EV'))['events']}))" > /tmp/trustroot-payload.json
+  node "$HERE/trustroot/append-log.mjs" append "$HERE/build/append-log.jsonl" /tmp/trustroot-payload.json >/dev/null 2>&1 \
+    && echo "  trustroot : appended to append-only event log (hash-chained, no rewriting)" \
+    || echo "  trustroot : append-log append skipped" >&2
+  node "$HERE/trustroot/evidence-store.mjs" write "$EV" >/dev/null 2>&1 \
+    && echo "  trustroot : evidence stored read-only (external store, write-once + chmod 0444)" \
+    || echo "  trustroot : evidence-store write skipped (run_id already stored?)" >&2
+fi
+if [ "${LUME_TRUSTED_TS:-0}" = "1" ]; then
+  [ -f "$HERE/build/ts.key" ] || node "$HERE/trustroot/trusted-ts.mjs" keygen >/dev/null 2>&1
+  node "$HERE/trustroot/trusted-ts.mjs" stamp "$EV" -o "$EV" >/dev/null 2>&1 \
+    && echo "  ts       : trusted timestamp attached (signed by TS key, agent cannot forge)" \
+    || echo "  ts       : trusted timestamp skipped (no ts.key)" >&2
 fi
 echo "exit_code=$rc"

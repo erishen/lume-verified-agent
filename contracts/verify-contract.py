@@ -161,6 +161,27 @@ def main(evf):
             "verdict consistent with checks (accept iff all ok)")
         chk(all(c.get("actual") is not None for c in checks), "eval.actual", "actual metrics parsed")
 
+    # TR-1 可信根：可信时间戳（若存在）——payload 签名 + evidence_sha 重算一致。
+    ts = e.get("trusted_timestamp")
+    if ts:
+        import hashlib, json as _json
+        def _sha(s): return hashlib.sha256(s.encode("utf8")).hexdigest()
+        chk(ts.get("key_id") == "ts-key-1", "ts.key_id", "trusted TS key bound")
+        chk(bool(ts.get("payload", {}).get("timestamp")), "ts.timestamp", "timestamp present")
+        chk(bool(ts.get("signature")), "ts.signature", "signature present")
+        chk(bool(ts.get("public_key")), "ts.public_key", "public key present")
+        copy = dict(e); copy.pop("trusted_timestamp", None)
+        recomputed = _sha(_json.dumps(copy, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+        chk(recomputed == ts.get("payload", {}).get("evidence_sha"), "ts.evidence_sha",
+            "trusted timestamp evidence_sha recomputes (tamper breaks)")
+    # TR-2 可信根：append-only 事件日志（若 evidence.trustroot 标记存在）——由独立 verify 校验
+    # （append-log.mjs / evidence-store.mjs），此处校验字段存在性自洽。
+    tr = e.get("trustroot")
+    if tr:
+        chk(bool(tr.get("run_id")), "trustroot.run_id", "run_id bound")
+        chk(tr.get("append_log") is True, "trustroot.append_log", "append-only log flag")
+        chk(tr.get("store") is True, "trustroot.store", "read-only evidence store flag")
+
     print("CONTRACT INTACT — evidence satisfies the language-agnostic contract" if ok
           else "CONTRACT BROKEN at one or more invariants")
     return 0 if ok else 1
