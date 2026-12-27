@@ -9,5 +9,7 @@ evidence/
 data/generated/
 data/versions/
 data/manifest.json
+# 可信根运行时产物（keyring 注册表/append-log/evidence-store 可再生）
+store/
 *.log
 .DS_Store
