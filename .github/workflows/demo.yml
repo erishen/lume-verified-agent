@@ -380,31 +380,41 @@ jobs:
           else
             echo "OK: expired credential -> tool calls NOT authenticated (identity is not just a declaration)"
           fi
-          # ③ 深化：外部 CA 签发身份证书（信任链 CA→agent）+ 密钥守卫（私钥隔离）→ 契约 AU-2 证书链过
+          # ③ 深化：多级 CA 信任链（根 CA → 中间 CA → Agent）+ 密钥守卫（私钥隔离）
+          #   → verify-chain VALID + 契约 AU-2 多级自洽 + 4 工具经多级链认证
           make clean >/dev/null 2>&1 || true
           node auth/agent-auth.mjs keygen >/dev/null 2>&1 || true
-          rm -f build/ca.key build/ca.pub build/agent-cert.json
+          rm -f build/ca.key build/ca.pub build/ca-int.key build/ca-int.pub build/ca-int-cert.json build/agent-cert.json store/crl.json
           node auth/ca.mjs keygen >/dev/null 2>&1 || { echo "::error::ca keygen failed"; exit 1; }
-          node auth/ca.mjs issue --ca build/ca.key --pub build/agent.pub --agent lume-agent-001 >/dev/null 2>&1 || { echo "::error::ca issue failed"; exit 1; }
-          node auth/ca.mjs verify-cert build/agent-cert.json >/dev/null 2>&1 || { echo "::error::ca cert invalid"; exit 1; }
-          LUME_AUTH_TTL=300 bash scripts/agent-run.sh >/tmp/ca-run.log 2>&1 || { echo "::error::ca run failed"; cat /tmp/ca-run.log; exit 1; }
+          node auth/ca.mjs keygen-int >/dev/null 2>&1 || { echo "::error::ca-int keygen failed"; exit 1; }
+          node auth/ca.mjs issue-ca --ca build/ca.key --pub build/ca-int.pub --agent lume-ca-int-001 >/dev/null 2>&1 || { echo "::error::issue-ca failed"; exit 1; }
+          node auth/ca.mjs issue --ca build/ca-int.key --pub build/agent.pub --agent lume-agent-001 >/dev/null 2>&1 || { echo "::error::issue failed"; exit 1; }
+          node auth/ca.mjs verify-chain build/agent-cert.json --root build/ca.pub --int-cert build/ca-int-cert.json >/dev/null 2>&1 || { echo "::error::multi-level chain invalid"; exit 1; }
+          LUME_AUTH_TTL=300 bash scripts/agent-run.sh >/tmp/ca-chain.log 2>&1 || { echo "::error::ca-chain run failed"; cat /tmp/ca-chain.log; exit 1; }
           EV=$(ls -t evidence/*.json | head -1)
-          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::ca contract broken"; exit 1; }
-          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; assert a['trust_chain']=='ca->agent' and a['cert_valid'] and a['certificate']['payload']['issuer']=='lume-ca-001' and all(t['verified'] for t in a['per_tool']), 'ca trust chain should be valid'; print('OK: CA-issued identity certificate (trust chain CA->agent) + key guard, %d tool calls authenticated' % len(a['per_tool']))"
-          # ④ 深化反例：篡改 CA 证书（换公钥）→ CA verify-cert 失败 → 信任链断
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::ca-chain contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; assert a['trust_chain']=='ca-root->ca-int->agent' and a['cert_valid'] and a['intermediate_certificate']['payload']['issuer']=='lume-ca-root' and all(t['verified'] for t in a['per_tool']), 'multi-level CA chain should be valid'; print('OK: multi-level CA chain (root->intermediate->agent) + key guard, %d tool calls authenticated' % len(a['per_tool']))"
+          # ④ 深化反例：篡改 CA 证书（换公钥）→ verify-chain 失败 → 信任链断（身份不可冒用）
           python3 -c "import json; c=json.load(open('build/agent-cert.json')); c['payload']['public_key']='-----BEGIN PUBLIC KEY-----\\nMIIB\\n-----END PUBLIC KEY-----'; json.dump(c,open('build/agent-cert.json','w'))"
-          if node auth/ca.mjs verify-cert build/agent-cert.json >/dev/null 2>&1; then
+          if node auth/ca.mjs verify-chain build/agent-cert.json --root build/ca.pub --int-cert build/ca-int-cert.json >/dev/null 2>&1; then
             echo "::error::tampered CA cert should be INVALID"; exit 1
           else
             echo "OK: tampered CA cert -> trust chain breaks (identity cannot be forged, third party detects)"
           fi
-          # ⑤ 授权深化：capability 细粒度到数据行/列——请求范围由 policy-engine 按数据范围判定
+          # ⑤ 深化 2 反例：吊销证书 → verify-chain/verify-cert 拒绝（CRL，全生命周期可追溯）
+          node auth/ca.mjs revoke build/agent-cert.json --reason key-compromise >/dev/null 2>&1 || true
+          if node auth/ca.mjs verify-chain build/agent-cert.json --root build/ca.pub --int-cert build/ca-int-cert.json >/dev/null 2>&1; then
+            echo "::error::revoked cert should be rejected"; exit 1
+          else
+            echo "OK: revoked certificate -> verifiers reject (CRL, full lifecycle issue->use->revoke)"
+          fi
+          # ⑦ 授权深化：capability 细粒度到数据行/列——请求范围由 policy-engine 按数据范围判定
           make clean >/dev/null 2>&1 || true
           bash scripts/agent-run.sh >/tmp/cap.log 2>&1 || { echo "::error::capability run failed"; cat /tmp/cap.log; exit 1; }
           EV=$(ls -t evidence/*.json | head -1)
           python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::capability contract broken"; exit 1; }
           python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; assert rd['verified'] and rd['capability'].endswith('rows[0:5]:cols[PRODUCTS,CATEGORIES,PRICES,UNITS]'), 'read_data granularity capability missing'; print('OK: capability granularity to rows/cols (read_data:', rd['capability'][:55], '... verified)')"
-          # ⑥ 授权深化反例：请求 rows 超出数据范围 → policy DENY + capability 不覆盖（执行前拦截）
+          # ⑧ 授权深化反例：请求 rows 超出数据范围 → policy DENY + capability 不覆盖（执行前拦截）
           make clean >/dev/null 2>&1 || true
           LUME_READ_OVERSCOPE=1 bash scripts/agent-run.sh >/tmp/cap-ov.log 2>&1 || true
           EV=$(ls -t evidence/*.json | head -1)

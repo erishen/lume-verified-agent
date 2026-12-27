@@ -68,28 +68,48 @@ const payloadFile = join(dirname(outFile), "cred-payload.json");
 writeFileSync(payloadFile, JSON.stringify(payload));
 const signature = execFileSync("node", [join(HERE, "auth", "guard.mjs"), "sign", payloadFile, "--key", keyFile], { encoding: "utf8" }).trim();
 
-// CA 身份证书（信任链 CA → Agent）：若缺失则 CA keygen + issue
-let certificate = null;
+// CA 多级信任链（根 CA → 中间 CA → Agent）：若缺失则逐级生成（根 keygen + issue-ca + issue）。
+// 第三方用根 CA（ca.pub）+ 中间 CA 证书 verify-chain 验证到叶子。
+let certificate = null, intCertificate = null, caRootPub = null;
 if (useCa) {
   const certFile = join(HERE, "build", "agent-cert.json");
+  const intCertFile = join(HERE, "build", "ca-int-cert.json");
   const caKey = join(HERE, "build", "ca.key");
+  const intKey = join(HERE, "build", "ca-int.key");
+  const intPub = join(HERE, "build", "ca-int.pub");
+  const ca = join(HERE, "auth", "ca.mjs");
   if (!existsSync(certFile)) {
-    if (!existsSync(caKey)) execFileSync("node", [join(HERE, "auth", "ca.mjs"), "keygen"], { encoding: "utf8" });
-    execFileSync("node", [join(HERE, "auth", "ca.mjs"), "issue", "--ca", caKey, "--pub", keyFile.replace(/\.key$/, ".pub"),
+    if (!existsSync(caKey)) execFileSync("node", [ca, "keygen"], { encoding: "utf8" });
+    // 中间 CA 密钥对（根 CA 签发其证书）
+    if (!existsSync(intKey)) {
+      mkdirSync(dirname(intKey), { recursive: true });
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      writeFileSync(intKey, privateKey.export({ type: "pkcs8", format: "pem" }));
+      writeFileSync(intPub, publicKey.export({ type: "spki", format: "pem" }));
+      chmodSync(intKey, 0o600);
+    }
+    if (!existsSync(intCertFile)) execFileSync("node", [ca, "issue-ca", "--ca", caKey, "--pub", intPub,
+      "--agent", "lume-ca-int-001", "-o", intCertFile], { encoding: "utf8" });
+    execFileSync("node", [ca, "issue", "--ca", intKey, "--pub", keyFile.replace(/\.key$/, ".pub"),
       "--agent", plan.agent.agent_id, "-o", certFile], { encoding: "utf8" });
   }
   certificate = JSON.parse(readFileSync(certFile, "utf8"));
+  intCertificate = JSON.parse(readFileSync(intCertFile, "utf8"));
+  caRootPub = readFileSync(caKey.replace(/\.key$/, ".pub"), "utf8");
 }
 
-// 信任链验证：① CA 证书有效（CA 签名 + 未过期）→ ② 从证书取 Agent 公钥 → 验凭证签名
+// 信任链验证：① 多级链（根 CA → 中间 CA → Agent，每级验签 + 过期 + CRL）→ ② 从 Agent 证书取公钥验凭证签名
 const now = Math.floor(Date.now() / 1000);
 let agentPubForVerify = pubKey, certOk = false, certReason = "no-ca";
 if (certificate) {
-  const caSigOk = verify(null, Buffer.from(canon(certificate.payload), "utf8"),
-    createPublicKey(certificate.ca_public_key), Buffer.from(certificate.signature, "hex"));
-  const certNotExpired = now <= certificate.payload.expires_at && now >= certificate.payload.issued_at;
-  certOk = caSigOk && certNotExpired;
-  certReason = caSigOk ? (certNotExpired ? "valid" : "expired") : "ca-sig-invalid";
+  // 用 ca.mjs verify-chain 独立验证多级链（根 CA 公钥 + 中间 CA 证书）
+  try {
+    execFileSync("node", [join(HERE, "auth", "ca.mjs"), "verify-chain", join(HERE, "build", "agent-cert.json"),
+      "--root", join(HERE, "build", "ca.pub"), "--int-cert", join(HERE, "build", "ca-int-cert.json")], { encoding: "utf8", stdio: "pipe" });
+    certOk = true; certReason = "valid";
+  } catch (e) {
+    certOk = false; certReason = "chain-invalid";
+  }
   agentPubForVerify = certificate.payload.public_key;
 }
 const sigOk = verify(null, Buffer.from(canon(payload), "utf8"), createPublicKey(agentPubForVerify), Buffer.from(signature, "hex"));
@@ -119,9 +139,11 @@ const binding = {
   public_key: agentPubForVerify, verified: allOk,
   signature_valid: sigOk, not_expired: notExpired,
   issued_at: payload.issued_at, expires_at: payload.expires_at, per_tool,
-  // 信任链：CA → Agent（第三方先信 CA 根，再信 CA 证明的 Agent 公钥）
-  trust_chain: useCa ? "ca->agent" : "self-signed",
+  // 信任链：多级 CA（根 CA → 中间 CA → Agent；第三方先信根 CA，再信中间 CA，再信 Agent 公钥）
+  trust_chain: useCa ? "ca-root->ca-int->agent" : "self-signed",
   certificate, ca_public_key: certificate ? certificate.ca_public_key : null,
+  intermediate_certificate: intCertificate,
+  ca_root_public_key: caRootPub,
   cert_valid: certOk, cert_reason: certReason,
   verified_at: new Date().toISOString(),
 };
@@ -131,7 +153,7 @@ console.log(`agent-auth binding: agent=${plan.agent.agent_id} task=${plan.task}`
 console.log(`  trust chain: ${binding.trust_chain} (cert ${certOk ? "valid" : "INVALID:" + certReason})`);
 console.log(`  credential: signature=${sigOk ? "valid" : "INVALID"} expiry=${notExpired ? "valid" : "EXPIRED"} (${ttl}s ttl)`);
 for (const t of per_tool) console.log(`  tool ${t.seq} ${t.name}: capability='${t.capability}' ${t.verified ? "OK" : "FAIL"}`);
-console.log(allOk ? "AUTH OK — all tool calls authenticated (CA certificate + key guard + short-lived credential + capability)" : "AUTH FAIL — one or more tool calls not authenticated");
+console.log(allOk ? "AUTH OK — all tool calls authenticated (multi-level CA chain + key guard + short-lived credential + capability)" : "AUTH FAIL — one or more tool calls not authenticated");
 process.exit(allOk ? 0 : 1);
 
 // 契约 canonical（sort_keys + 紧凑分隔符）——与 verify-contract.py / ca.mjs / trusted-ts.mjs 一致

@@ -127,9 +127,29 @@ def main(evf):
         chk(auth.get("not_expired") is True, "auth.expiry", "credential not expired")
         chk(bool(auth.get("credential", {}).get("capabilities")), "auth.capabilities", "capability list present")
         chk(bool(auth.get("public_key")), "auth.public_key", "identity public key present")
-        # AU-2 信任链：CA → Agent（外部 CA 签发身份证书）。cert_valid 与 certificate 存在一致；
-        # credential.public_key 与 certificate.payload.public_key 一致（第三方先信 CA 根再信 Agent 公钥）。
-        if auth.get("trust_chain") == "ca->agent":
+        # AU-2 信任链：多级 CA（根 CA → 中间 CA → Agent）。trust_chain 多级时校验
+        # intermediate_certificate + ca_root_public_key + certificate 存在且自洽。
+        if auth.get("trust_chain") == "ca-root->ca-int->agent":
+            cert = auth.get("certificate")
+            intCert = auth.get("intermediate_certificate")
+            chk(bool(cert), "auth.certificate", "CA-issued identity certificate present")
+            chk(bool(intCert), "auth.int_cert", "intermediate CA certificate present")
+            chk(bool(auth.get("ca_root_public_key")), "auth.root_pub", "root CA public key (trust root) present")
+            if cert and intCert:
+                chk(bool(cert.get("ca_public_key")), "auth.cert.ca_pub", "issuer public key present")
+                chk(bool(cert.get("signature")), "auth.cert.signature", "CA signature present")
+                chk(intCert.get("payload", {}).get("issuer") == "lume-ca-root", "auth.int_cert.issuer", "intermediate issued by root")
+                chk(intCert.get("payload", {}).get("is_ca") is True, "auth.int_cert.is_ca", "intermediate is a CA")
+                chk(cert.get("payload", {}).get("agent_id") == auth.get("agent_id"),
+                    "auth.cert.agent", "certificate agent_id matches")
+                # 中间 CA 证书证明的公钥 == Agent 证书的签发者公钥（链一致）
+                chk(intCert.get("payload", {}).get("public_key") == cert.get("ca_public_key"),
+                    "auth.int_cert.pubkey", "intermediate public_key == agent cert issuer public_key")
+                # Agent 证书证明的公钥 == 凭证签名验证用公钥
+                chk(cert.get("payload", {}).get("public_key") == auth.get("public_key"),
+                    "auth.cert.pubkey", "certificate public_key == credential verify public_key")
+                chk(auth.get("cert_valid") is True, "auth.cert.valid", "certificate valid (multi-level chain + CRL)")
+        elif auth.get("trust_chain") == "ca->agent":
             cert = auth.get("certificate")
             chk(bool(cert), "auth.certificate", "CA-issued identity certificate present")
             if cert:
@@ -138,7 +158,6 @@ def main(evf):
                 chk(cert.get("payload", {}).get("issuer") == "lume-ca-001", "auth.cert.issuer", "CA issuer bound")
                 chk(cert.get("payload", {}).get("agent_id") == auth.get("agent_id"),
                     "auth.cert.agent", "certificate agent_id matches")
-                # 证书证明的 Agent 公钥 == 凭证签名验证用公钥（信任链一致）
                 chk(cert.get("payload", {}).get("public_key") == auth.get("public_key"),
                     "auth.cert.pubkey", "certificate public_key == credential verify public_key")
                 chk(auth.get("cert_valid") is True, "auth.cert.valid", "certificate valid (CA sig + expiry)")

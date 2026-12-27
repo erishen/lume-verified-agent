@@ -107,12 +107,14 @@ if os.path.exists(auth_f):
                            "issued_at": b["credential"]["payload"].get("issued_at"),
                            "expires_at": b["credential"]["payload"].get("expires_at")},
             "per_tool": b.get("per_tool"),
-            # 信任链：外部 CA 签发 Agent 身份证书（第三方先信 CA 根，再信 Agent 公钥）
+            # 信任链：多级 CA（根 CA → 中间 CA → Agent；第三方先信根 CA，再信中间 CA，再信 Agent 公钥）
             "trust_chain": b.get("trust_chain", "self-signed"),
             "cert_valid": b.get("cert_valid"),
             "cert_reason": b.get("cert_reason"),
             "certificate": b.get("certificate"),
             "ca_public_key": b.get("ca_public_key"),
+            "intermediate_certificate": b.get("intermediate_certificate"),
+            "ca_root_public_key": b.get("ca_root_public_key"),
         }
     except Exception:
         agent_auth = None

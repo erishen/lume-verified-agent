@@ -114,6 +114,7 @@ agent.chain =
 | 可信根强化（append-only + 只读存储 + 时间戳 + 密钥轮换） | `trustroot/append-log.mjs`（**append-only 哈希链事件日志**：`{seq, prev_hash, payload, hash}`，只追加不覆盖；verify 重算链，篡改任一条 → 断）+ `trustroot/evidence-store.mjs`（**外部只读 Evidence 存储**：写一次拒绝覆盖 + chmod 0444；verify 重算 sha256 + 只读位）+ `trustroot/trusted-ts.mjs`（**可信时间戳**：独立进程持 TS 密钥签 {evidence_sha, timestamp} → `evidence.trusted_timestamp`，Agent 无法伪造）+ `trustroot/keyring.mjs`（**密钥轮换/撤销**：`store/keys.json` 登记 active/rotated/revoked；rotate 生成新密钥标旧 rotated，revoke 标 revoked；verify 只认 active——rotated/revoked 签名不再受信）；`LUME_TRUSTROOT=1` / `LUME_TRUSTED_TS=1` 接入；`make demo-trustroot` / `demo-trustroot-tamper` / `demo-key-rotate` | `trustroot/` + `run-verified.sh` + `contracts/verify-contract.py` |
 | 身份认证深化（外部 CA + 密钥守卫） | `auth/ca.mjs`（**外部 CA 签发身份证书**：CA 根密钥对（`build/ca.key` chmod 600）→ 对 Agent 身份公钥签 {serial, issuer, agent_id, public_key, issued_at, expires_at} → `build/agent-cert.json`；`verify-cert` 用 CA 根验签——信任链 **CA → Agent**，第三方先信 CA 根再信 Agent 公钥）+ `auth/guard.mjs`（**身份密钥守卫**：身份私钥只在守卫进程读取（`build/agent.key` chmod 600），签名委托守卫执行，私钥不进入 agent-run/执行环境）+ `agent-auth-bind.mjs` 改造（守卫签名 + CA 证书链 → `evidence.agent.authentication` 增 `trust_chain`/`certificate`/`ca_public_key`/`cert_valid`）+ `verify-contract.py` AU-2（证书链自洽：cert_valid 与 certificate 一致、证书公钥 == 凭证验证公钥）；**反例** `demo-ca-tamper`（篡改证书换公钥 → CA 签名不匹配 → 身份不可冒用）；`make demo-ca` / `demo-ca-tamper` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | 授权深化（capability 细粒度到数据行/列） | `scripts/policy-engine.sh` 扩展（`decide ... <data_range> <data_max_rows>`：read_data 时**按数据范围实际判定**——请求区间合法 + 落在数据源行数内，越界 → `DENY:data range ... exceeds allowed rows`）+ `agent-run.sh`（plan read_data input 加 `rows[0:N]:cols[...]` 请求范围，policy 判定传 data_range/max_rows；`LUME_READ_OVERSCOPE=1` 反例请求 rows[0:15] 超出 5 行）+ `agent-auth-bind.mjs`（capability 派生为 `read:data/sample.lume:rows[0:5]:cols[...]`（`permission:scope:rows:cols`），per_tool 增 `scope_detail`，越界 → capability 不覆盖）；**反例** `demo-capability-overscope`（请求超范围 → policy DENY + capability 不覆盖 → 执行前拦截无副作用）；`make demo-capability` / `demo-capability-overscope` | `scripts/` + `auth/` |
+| 身份认证深化 2（多级 CA + 证书吊销） | `auth/ca.mjs` 扩展（`keygen-int`（中间 CA 密钥对）+ `issue-ca`（根 CA 签发中间 CA 证书）+ `verify-chain`（根 → 中间 → Agent 多级验证，每级验签 + 过期 + **CRL 检查**）+ `revoke`（吊销证书写 `store/crl.json`）+ `verify-cert` 加 CRL 检查）+ `agent-auth-bind.mjs`（多级链：根 keygen → issue-ca → issue → verify-chain；`evidence.agent.authentication` 增 `trust_chain="ca-root->ca-int->agent"`/`intermediate_certificate`/`ca_root_public_key`）+ `verify-contract.py` AU-2 多级自洽（中间证书由根签发 + is_ca + 中间公钥 == Agent 证书签发者公钥）；**反例** `demo-ca-revoke`（吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）；`make demo-ca-chain` / `demo-ca-revoke` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -166,6 +167,13 @@ agent.chain =
   ca_public_key/cert_valid；`make demo-ca` / `demo-ca-tamper`（篡改证书 → CA 签名不匹配 →
   身份不可冒用）。待进一步：**真实 CA 服务**（非本地自签发）、证书**吊销列表/在线检查**、
   **多级 CA 信任链**（根 CA → 中间 CA → Agent）。
+- **A9. 身份认证深化 2（多级 CA + 证书吊销）**：**已实现**（见 §5）——多级 CA 信任链
+  （根 CA → 中间 CA → Agent，`verify-chain` 从根验到叶子，每级验签 + 过期 + CRL）+
+  证书吊销（`revoke` 写 `store/crl.json`，第三方验证检查 CRL，吊销拒绝）；
+  `evidence.agent.authentication` 增 `trust_chain="ca-root->ca-int->agent"`/
+  `intermediate_certificate`/`ca_root_public_key`；`make demo-ca-chain` / `demo-ca-revoke`
+  （吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）。待进一步：**在线证书状态
+  协议（OCSP）**、**短命证书**（自动续签）、**CRL 时间戳/签名**、跨 CA 交叉信任。
 - **A6. 可信根强化**：**已实现**（见 §5）——append-only 事件日志（哈希链，只追加不覆盖，
   篡改任一条历史 → 断链）+ 外部只读 Evidence 存储（写一次 + chmod 0444，verify 重算
   sha256 + 只读位）+ 可信时间戳（独立进程持 TS 密钥签名，Agent 无法伪造）+ 签名密钥

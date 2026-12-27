@@ -342,6 +342,20 @@ identity authentication** (review technical issue #1):
   **CA signature no longer matches** — a third party with the CA root detects the tamper,
   **the identity cannot be forged**.
 
+**Deep-dive 2 (`make demo-ca-chain`) — multi-level CA trust chain + certificate revocation**:
+
+- **Multi-level CA trust chain**: root CA (`ca-root.key/pub`, trust root) → **intermediate CA**
+  (`issue-ca`, the root issues the intermediate CA certificate) → **agent certificate** (`issue`,
+  the intermediate issues it) — `verify-chain` verifies from the root to the leaf (each level:
+  signature + expiry + CRL); `evidence.agent.authentication` records `trust_chain="ca-root->ca-int->agent"`
+  + `intermediate_certificate` + `ca_root_public_key`.
+- **Certificate revocation (CRL)**: `ca.mjs revoke` writes the certificate serial to
+  `store/crl.json`; a third party's `verify-chain` / `verify-cert` **checks the CRL** — a revoked
+  certificate is rejected.
+- **Counter-example `make demo-ca-revoke`**: revoke the agent certificate → `verify-chain` /
+  `verify-cert` **REVOKED** — the certificate full lifecycle (issue → use → revoke) is traceable;
+  after revocation a third-party verification fails.
+
 ## Trust-root hardening (review technical issue #2)
 
 `make demo-trustroot` — **adds the trust root**: even if an attacker controls the runtime and
@@ -476,6 +490,12 @@ make demo-capability
 
 # Authorization deep-dive counter-example: request rows beyond data range -> DENY + not covering (intercepted)
 make demo-capability-overscope
+
+# Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
+make demo-ca-chain
+
+# Authentication deep-dive 2 counter-example: revoke certificate -> third party rejects (CRL, full lifecycle)
+make demo-ca-revoke
 
 # Trust root: append-only event log + read-only evidence store + trusted timestamp
 make demo-trustroot

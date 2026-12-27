@@ -22,6 +22,8 @@
 #   make demo-ca-tamper     # Deep-dive counter-example: tamper CA cert (swap public key) -> trust chain breaks
 #   make demo-capability    # Deep-dive: capability granularity to data rows/cols (request range -> policy decides by range)
 #   make demo-capability-overscope  # Deep-dive counter-example: request rows beyond range -> DENY + not covering
+#   make demo-ca-chain      # Deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent) -> verify-chain
+#   make demo-ca-revoke     # Deep-dive 2 counter-example: revoke certificate -> verifiers reject (CRL)
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -34,7 +36,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-capability demo-capability-overscope demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -193,15 +195,17 @@ demo-auth-expired:
 # 身份认证深化：外部 CA 签发身份证书（信任链 CA→Agent）+ 身份密钥守卫（私钥隔离）。
 # CA 根（ca.pub 可发布）→ CA 证明的 Agent 公钥 → 凭证签名——第三方先信 CA 根再信 Agent。
 demo-ca:
-	@echo "Authentication deep-dive: external CA issues identity certificate (trust chain CA->agent) + key guard (private key isolated)"
+	@echo "Authentication deep-dive: external CA issues identity certificate (multi-level trust chain root->int->agent) + key guard (private key isolated)"
 	@[ -f build/agent.pub ] || node auth/agent-auth.mjs keygen >/dev/null 2>&1
-	@rm -f build/ca.key build/ca.pub build/agent-cert.json
-	@node auth/ca.mjs keygen >/dev/null
-	@node auth/ca.mjs issue --ca build/ca.key --pub build/agent.pub --agent lume-agent-001 >/dev/null
-	@node auth/ca.mjs verify-cert build/agent-cert.json
+	@rm -f build/ca.key build/ca.pub build/ca-int.key build/ca-int.pub build/ca-int-cert.json build/agent-cert.json store/crl.json
+	@node auth/ca.mjs keygen >/dev/null 2>&1
+	@node auth/ca.mjs keygen-int >/dev/null 2>&1
+	@node auth/ca.mjs issue-ca --ca build/ca.key --pub build/ca-int.pub --agent lume-ca-int-001 >/dev/null 2>&1
+	@node auth/ca.mjs issue --ca build/ca-int.key --pub build/agent.pub --agent lume-agent-001 >/dev/null 2>&1
+	@node auth/ca.mjs verify-chain build/agent-cert.json --root build/ca.pub --int-cert build/ca-int-cert.json | head -1
 	@LUME_AUTH_TTL=300 bash $(S)/agent-run.sh >/tmp/ca-run.log 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
-	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; ok=a['verified'] and a['trust_chain']=='ca->agent' and a['cert_valid'] and a['certificate']['payload']['issuer']=='lume-ca-001'; print('CA CHAIN OK' if ok else 'CA CHAIN FAIL', '- trust_chain=%s cert_valid=%s, %d tool calls authenticated via CA-bound identity' % (a['trust_chain'], a['cert_valid'], len(a['per_tool']))); print('  trust: CA root(ca.pub) -> agent cert -> short-lived credential -> tool-level capability')"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; ok=a['verified'] and a['trust_chain']=='ca-root->ca-int->agent' and a['cert_valid'] and a['intermediate_certificate']['payload']['issuer']=='lume-ca-root'; print('CA CHAIN OK' if ok else 'CA CHAIN FAIL', '- trust_chain=%s cert_valid=%s, %d tool calls authenticated via CA-bound identity' % (a['trust_chain'], a['cert_valid'], len(a['per_tool']))); print('  trust: CA root(ca.pub) -> intermediate(ca-int-cert) -> agent cert -> credential -> capability')"
 
 # 身份认证深化反例：篡改 CA 证书（换 Agent 公钥）→ CA verify-cert 失败 → 信任链断。
 # 第三方用 CA 根验证，发现证书不是 CA 签发的——身份不可冒用。
@@ -216,6 +220,38 @@ demo-ca-tamper:
 	@python3 -c "import json; c=json.load(open('build/agent-cert.json')); c['payload']['public_key']='-----BEGIN PUBLIC KEY-----\\nMIIB\\n-----END PUBLIC KEY-----'; json.dump(c,open('build/agent-cert.json','w'))"
 	@echo "--- after tamper (swap agent public key) ---"
 	@node auth/ca.mjs verify-cert build/agent-cert.json && echo "UNEXPECTED CERT VALID" || echo "CERT INVALID — CA signature no longer matches (third party with CA root detects the tamper, identity cannot be forged)"
+
+# 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）——第三方先信根 CA，
+# 再信中间 CA（根签发），再信 Agent 公钥（中间签发）；verify-chain 验到叶子。
+demo-ca-chain:
+	@echo "Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)"
+	@[ -f build/agent.pub ] || node auth/agent-auth.mjs keygen >/dev/null 2>&1
+	@rm -f build/ca.key build/ca.pub build/ca-int.key build/ca-int.pub build/ca-int-cert.json build/agent-cert.json store/crl.json
+	@node auth/ca.mjs keygen >/dev/null 2>&1
+	@node auth/ca.mjs keygen-int >/dev/null 2>&1
+	@node auth/ca.mjs issue-ca --ca build/ca.key --pub build/ca-int.pub --agent lume-ca-int-001 >/dev/null 2>&1
+	@node auth/ca.mjs issue --ca build/ca-int.key --pub build/agent.pub --agent lume-agent-001 >/dev/null 2>&1
+	@node auth/ca.mjs verify-chain build/agent-cert.json --root build/ca.pub --int-cert build/ca-int-cert.json
+	@LUME_AUTH_TTL=300 bash $(S)/agent-run.sh >/tmp/ca-chain.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; ok=a['verified'] and a['trust_chain']=='ca-root->ca-int->agent' and a['cert_valid'] and a['intermediate_certificate']['payload']['issuer']=='lume-ca-root'; print('MULTI-CA CHAIN OK' if ok else 'MULTI-CA CHAIN FAIL', '- trust_chain=%s cert_valid=%s, %d tool calls authenticated via multi-level CA' % (a['trust_chain'], a['cert_valid'], len(a['per_tool']))); print('  trust: root CA(ca.pub) -> intermediate(ca-int-cert) -> agent cert -> credential -> capability')"
+
+# 身份认证深化 2 反例：吊销证书（CRL）→ verify-chain/verify-cert 拒绝——证书全生命周期
+# （签发 → 使用 → 吊销）可追溯；吊销后第三方验证即失败。
+demo-ca-revoke:
+	@echo "Authentication deep-dive 2 counter-example: revoke certificate -> verifiers reject (CRL)"
+	@[ -f build/agent.pub ] || node auth/agent-auth.mjs keygen >/dev/null 2>&1
+	@rm -f build/ca.key build/ca.pub build/ca-int.key build/ca-int.pub build/ca-int-cert.json build/agent-cert.json store/crl.json
+	@node auth/ca.mjs keygen >/dev/null 2>&1
+	@node auth/ca.mjs keygen-int >/dev/null 2>&1
+	@node auth/ca.mjs issue-ca --ca build/ca.key --pub build/ca-int.pub --agent lume-ca-int-001 >/dev/null 2>&1
+	@node auth/ca.mjs issue --ca build/ca-int.key --pub build/agent.pub --agent lume-agent-001 >/dev/null 2>&1
+	@echo "--- before revoke ---"
+	@node auth/ca.mjs verify-chain build/agent-cert.json --root build/ca.pub --int-cert build/ca-int-cert.json | head -1
+	@node auth/ca.mjs revoke build/agent-cert.json --reason key-compromise >/dev/null
+	@echo "--- after revoke ---"
+	@node auth/ca.mjs verify-chain build/agent-cert.json --root build/ca.pub --int-cert build/ca-int-cert.json && echo "UNEXPECTED VALID" || echo "REVOKED — certificate rejected (CRL check, verifier refuses)"
+	@node auth/ca.mjs verify-cert build/agent-cert.json --ca-pub build/ca-int.pub && echo "UNEXPECTED CERT VALID" || echo "CERT REVOKED — third party with root + CRL detects the revocation (full lifecycle: issue -> use -> revoke)"
 
 # 授权深化：capability 细粒度到数据行/列——read_data 请求范围（rows/cols）由
 # policy-engine 按数据范围实际判定；越界（超出数据源行数）→ DENY（执行前拦截）。

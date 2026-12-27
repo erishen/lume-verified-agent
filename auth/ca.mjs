@@ -1,26 +1,32 @@
 #!/usr/bin/env node
 /**
- * ca.mjs — 外部 CA 签发（Authentication 层深化：信任链 CA → Agent）。
+ * ca.mjs — 外部 CA 签发（Authentication 层深化：多级 CA 信任链 + 证书吊销）。
  *
- * 把「Agent 身份」从**自签**（Agent 自己签自己的公钥，第三方无信任锚）升级为
- * **外部 CA 签发**：CA（可信第三方）对 Agent 的身份公钥签发**身份证书**，第三方
- * 验证时先信任 CA 根（ca.pub 可发布），再信任 CA 证明的 Agent 身份公钥——信任链
- * CA → Agent。CA 私钥只在 CA 进程/文件（chmod 600），不进入 Agent 执行环境。
+ * 把「Agent 身份」从**自签**升级为**外部 CA 签发**：第三方先信**根 CA**（trust root，
+ * ca-root.pub 可发布），再信**中间 CA**（根 CA 签发），再信 CA 证明的 Agent 身份公钥
+ * ——多级信任链 **根 CA → 中间 CA → Agent**。证书可**吊销**（CRL）：第三方验证时检查
+ * CRL，吊销的证书一律拒绝。CA 私钥只在 CA 进程/文件（chmod 600），不进入 Agent 环境。
  *
  * 用法:
- *   node auth/ca.mjs keygen [-k build/ca.key -p build/ca.pub]     # CA 根密钥对
- *   node auth/ca.mjs issue  --ca <ca.key> --pub <agent.pub> --agent <id> \
- *        [--ttl <secs>] [-o build/agent-cert.json]               # CA 签发 Agent 身份证书
- *   node auth/ca.mjs verify-cert <agent-cert.json> [--ca-pub <ca.pub>]  # exit 0=valid
+ *   node auth/ca.mjs keygen [-k build/ca.key -p build/ca.pub]        # 根 CA 密钥对（兼容，单级）
+ *   node auth/ca.mjs issue-ca --ca <root.key> --pub <int.pub> --agent <int-id> \
+ *        [-o build/ca-int-cert.json]                                 # 根 CA 签发中间 CA 证书
+ *   node auth/ca.mjs issue --ca <ca.key> --pub <agent.pub> --agent <id> \
+ *        [--ttl <secs>] [-o build/agent-cert.json]                  # CA 签发 Agent 身份证书
+ *   node auth/ca.mjs verify-cert <cert.json> [--ca-pub <pub>]       # 单证书验证 + CRL 检查
+ *   node auth/ca.mjs verify-chain <agent-cert.json> --root <root.pub> \
+ *        --int-cert <ca-int-cert.json>                              # 多级链验证（根→中间→Agent）+ CRL
+ *   node auth/ca.mjs revoke <cert.json> [--reason <r>]              # 吊销证书（写 CRL store/crl.json）
  */
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
-import { readFileSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const HERE = dirname(dirname(new URL(import.meta.url).pathname).replace(/^\/+/, "/"));
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 const arg = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
+const crlFile = () => arg("--crl", join(HERE, "store", "crl.json"));
 
 function canon(o) {
   if (o === null) return "null";
@@ -28,6 +34,20 @@ function canon(o) {
   if (typeof o === "string") return JSON.stringify(o);
   if (Array.isArray(o)) return "[" + o.map(canon).join(",") + "]";
   return "{" + Object.keys(o).sort().map(k => JSON.stringify(k) + ":" + canon(o[k])).join(",") + "}";
+}
+function loadCrl() {
+  const f = crlFile();
+  if (!existsSync(f)) return { revoked: [] };
+  return JSON.parse(readFileSync(f, "utf8"));
+}
+function isRevoked(serial) {
+  return loadCrl().revoked.some(r => r.serial === serial);
+}
+function signCert(payload, privFile) {
+  const priv = readFileSync(privFile, "utf8");
+  const pub = readFileSync(privFile.replace(/\.key$/, ".pub"), "utf8");
+  const signature = sign(null, Buffer.from(canon(payload), "utf8"), createPrivateKey(priv)).toString("hex");
+  return { payload, signature, ca_public_key: pub };
 }
 
 if (cmd === "keygen") {
@@ -41,25 +61,58 @@ if (cmd === "keygen") {
   process.exit(0);
 }
 
+// 根 CA 签发中间 CA 证书（多级信任链：根 CA → 中间 CA）
+if (cmd === "keygen-int") {
+  const priv = arg("-k", join(HERE, "build", "ca-int.key")), pub = arg("-p", join(HERE, "build", "ca-int.pub"));
+  mkdirSync(dirname(priv), { recursive: true });
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  writeFileSync(priv, privateKey.export({ type: "pkcs8", format: "pem" }));
+  writeFileSync(pub, publicKey.export({ type: "spki", format: "pem" }));
+  chmodSync(priv, 0o600);
+  console.log("intermediate CA keypair written:", priv, "(chmod 600)", "/", pub);
+  process.exit(0);
+}
+
+// 根 CA 签发中间 CA 证书（多级信任链：根 CA → 中间 CA）
+if (cmd === "issue-ca") {
+  const rootKey = arg("--ca", join(HERE, "build", "ca.key"));
+  const intPub = arg("--pub", join(HERE, "build", "ca-int.pub"));
+  const intId = arg("--agent", "lume-ca-int-001");
+  const ttl = parseInt(arg("--ttl", "31536000"), 10);
+  const out = arg("-o", join(HERE, "build", "ca-int-cert.json"));
+  const intPublic = readFileSync(intPub, "utf8");
+  const payload = {
+    serial: "cert-int-" + Math.floor(Date.now() / 1000),
+    issuer: "lume-ca-root", subject: intId, is_ca: true,
+    public_key: intPublic,
+    issued_at: Math.floor(Date.now() / 1000),
+    expires_at: Math.floor(Date.now() / 1000) + ttl,
+  };
+  const cert = signCert(payload, rootKey);
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify(cert, null, 2));
+  console.log(`intermediate CA certificate issued by root: subject=${intId} serial=${payload.serial}`);
+  console.log("  trust chain: root(lume-ca-root) -> intermediate(" + intId + ") -> agent");
+  process.exit(0);
+}
+
 if (cmd === "issue") {
   const caKey = arg("--ca", join(HERE, "build", "ca.key"));
   const agentPub = arg("--pub", join(HERE, "build", "agent.pub"));
   const agentId = arg("--agent", "lume-agent-001");
   const ttl = parseInt(arg("--ttl", "86400"), 10);
   const out = arg("-o", join(HERE, "build", "agent-cert.json"));
-  const caPriv = readFileSync(caKey, "utf8");
   const caPub = readFileSync(caKey.replace(/\.key$/, ".pub"), "utf8");
   const agentPublic = readFileSync(agentPub, "utf8");
   const payload = {
     serial: "cert-" + Math.floor(Date.now() / 1000),
-    issuer: "lume-ca-001",
+    issuer: "lume-ca-001",   // 兼容：单级 CA issuer；多级时由 issue-ca 链（verify-chain 用 payload.issuer）
     agent_id: agentId,
     public_key: agentPublic,
     issued_at: Math.floor(Date.now() / 1000),
     expires_at: Math.floor(Date.now() / 1000) + ttl,
   };
-  const signature = sign(null, Buffer.from(canon(payload), "utf8"), createPrivateKey(caPriv)).toString("hex");
-  const cert = { payload, signature, ca_public_key: caPub };
+  const cert = signCert(payload, caKey);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(cert, null, 2));
   console.log(`certificate issued by CA: agent=${agentId} serial=${payload.serial} ttl=${ttl}s`);
@@ -70,18 +123,65 @@ if (cmd === "issue") {
 if (cmd === "verify-cert") {
   const certFile = argv[1];
   const caPub = arg("--ca-pub", "");
-  if (!certFile) { console.error("usage: node auth/ca.mjs verify-cert <agent-cert.json> [--ca-pub <ca.pub>]"); process.exit(2); }
+  if (!certFile) { console.error("usage: node auth/ca.mjs verify-cert <cert.json> [--ca-pub <pub>]"); process.exit(2); }
   const cert = JSON.parse(readFileSync(certFile, "utf8"));
   const caPubKey = caPub ? readFileSync(caPub, "utf8") : cert.ca_public_key;
   const sigOk = verify(null, Buffer.from(canon(cert.payload), "utf8"),
     createPublicKey(caPubKey), Buffer.from(cert.signature, "hex"));
   const now = Math.floor(Date.now() / 1000);
   const notExpired = now <= cert.payload.expires_at && now >= cert.payload.issued_at;
-  const ok = sigOk && notExpired;
-  console.log(`cert ${ok ? "VALID" : "INVALID"} — issuer=${cert.payload.issuer} agent=${cert.payload.agent_id}`);
-  console.log(`  CA signature ${sigOk ? "valid" : "INVALID"} · expiry ${notExpired ? "valid" : "EXPIRED"} · public_key ${cert.payload.public_key.slice(0, 40)}...`);
+  const revoked = isRevoked(cert.payload.serial);
+  const ok = sigOk && notExpired && !revoked;
+  console.log(`cert ${ok ? "VALID" : "INVALID"} — issuer=${cert.payload.issuer} subject=${cert.payload.agent_id || cert.payload.subject}`);
+  console.log(`  CA signature ${sigOk ? "valid" : "INVALID"} · expiry ${notExpired ? "valid" : "EXPIRED"} · revoked ${revoked ? "YES (CRL)" : "no"} · public_key ${cert.payload.public_key.slice(0, 40)}...`);
   process.exit(ok ? 0 : 1);
 }
 
-console.error("usage: node auth/ca.mjs keygen|issue|verify-cert ...");
+// 多级链验证：根 CA → 中间 CA → Agent（每级验签 + 过期 + CRL；Agent 证书最终验证）
+if (cmd === "verify-chain") {
+  const agentCertFile = argv[1];
+  const rootPub = arg("--root", join(HERE, "build", "ca.pub"));
+  const intCertFile = arg("--int-cert", join(HERE, "build", "ca-int-cert.json"));
+  if (!agentCertFile) { console.error("usage: node auth/ca.mjs verify-chain <agent-cert.json> --root <root.pub> --int-cert <ca-int-cert.json>"); process.exit(2); }
+  const agentCert = JSON.parse(readFileSync(agentCertFile, "utf8"));
+  const intCert = JSON.parse(readFileSync(intCertFile, "utf8"));
+  const rootPubKey = readFileSync(rootPub, "utf8");
+  const now = Math.floor(Date.now() / 1000);
+  // ① 根 CA 验中间 CA 证书
+  const intSigOk = verify(null, Buffer.from(canon(intCert.payload), "utf8"),
+    createPublicKey(rootPubKey), Buffer.from(intCert.signature, "hex"));
+  const intNotExpired = now <= intCert.payload.expires_at && now >= intCert.payload.issued_at;
+  const intRevoked = isRevoked(intCert.payload.serial);
+  // ② 中间 CA（其证书里的公钥）验 Agent 证书
+  const agentSigOk = verify(null, Buffer.from(canon(agentCert.payload), "utf8"),
+    createPublicKey(intCert.payload.public_key), Buffer.from(agentCert.signature, "hex"));
+  const agentNotExpired = now <= agentCert.payload.expires_at && now >= agentCert.payload.issued_at;
+  const agentRevoked = isRevoked(agentCert.payload.serial);
+  const ok = intSigOk && intNotExpired && !intRevoked && agentSigOk && agentNotExpired && !agentRevoked;
+  console.log(`chain ${ok ? "VALID" : "INVALID"} — root -> ${intCert.payload.subject} -> ${agentCert.payload.agent_id}`);
+  console.log(`  intermediate: root sig ${intSigOk ? "valid" : "INVALID"} · expiry ${intNotExpired ? "valid" : "EXPIRED"} · revoked ${intRevoked ? "YES" : "no"}`);
+  console.log(`  agent        : int sig ${agentSigOk ? "valid" : "INVALID"} · expiry ${agentNotExpired ? "valid" : "EXPIRED"} · revoked ${agentRevoked ? "YES" : "no"}`);
+  process.exit(ok ? 0 : 1);
+}
+
+// 吊销证书：把证书 serial 加入 CRL（第三方 verify-cert/verify-chain 检查 → 拒绝）
+if (cmd === "revoke") {
+  const certFile = argv[1];
+  const reason = arg("--reason", "key-compromise");
+  if (!certFile) { console.error("usage: node auth/ca.mjs revoke <cert.json> [--reason <r>]"); process.exit(2); }
+  const cert = JSON.parse(readFileSync(certFile, "utf8"));
+  const crl = loadCrl();
+  if (crl.revoked.some(r => r.serial === cert.payload.serial)) {
+    console.log(`already revoked: ${cert.payload.serial}`);
+    process.exit(0);
+  }
+  crl.revoked.push({ serial: cert.payload.serial, revoked_at: new Date().toISOString(), reason });
+  const f = crlFile();
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, JSON.stringify(crl, null, 2));
+  console.log(`revoked: ${cert.payload.serial} (reason=${reason}) — verifiers now reject this certificate`);
+  process.exit(0);
+}
+
+console.error("usage: node auth/ca.mjs keygen|issue-ca|issue|verify-cert|verify-chain|revoke ...");
 process.exit(2);

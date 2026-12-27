@@ -285,6 +285,17 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
 - **反例 `make demo-ca-tamper`**：篡改证书（换 Agent 公钥）→ **CA 签名不再匹配**——
   第三方持 CA 根检测到篡改，**身份不可冒用**。
 
+**深化 2（`make demo-ca-chain`）——多级 CA 信任链 + 证书吊销**：
+
+- **多级 CA 信任链**：根 CA（`ca-root.key/pub`，trust root）→ **中间 CA**（`issue-ca` 根签发
+  中间 CA 证书）→ **Agent 证书**（`issue` 中间签发）——`verify-chain` 从根 CA 验到叶子
+  （每级验签 + 过期 + CRL）；`evidence.agent.authentication` 记录 `trust_chain="ca-root->ca-int->agent"`
+  + `intermediate_certificate` + `ca_root_public_key`。
+- **证书吊销（CRL）**：`ca.mjs revoke` 把证书 serial 写入 `store/crl.json`；第三方
+  `verify-chain` / `verify-cert` **检查 CRL**——吊销的证书一律拒绝。
+- **反例 `make demo-ca-revoke`**：吊销 Agent 证书 → `verify-chain` / `verify-cert`
+  **REVOKED**——证书全生命周期（签发 → 使用 → 吊销）可追溯，吊销后第三方验证即失败。
+
 ## 可信根强化（评审技术问题 #2）
 
 `make demo-trustroot` —— **补可信根**：即使攻击者能控制运行环境改写 evidence，这些机制
@@ -403,6 +414,12 @@ make demo-capability
 
 # 授权深化反例：请求 rows 超出数据范围 → DENY + capability 不覆盖（执行前拦截）
 make demo-capability-overscope
+
+# 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
+make demo-ca-chain
+
+# 身份认证深化 2 反例：吊销证书 → 第三方拒绝（CRL，全生命周期可追溯）
+make demo-ca-revoke
 
 # 可信根：append-only 事件日志 + 只读 Evidence 存储 + 可信时间戳
 make demo-trustroot
