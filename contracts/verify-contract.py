@@ -127,6 +127,21 @@ def main(evf):
         chk(auth.get("not_expired") is True, "auth.expiry", "credential not expired")
         chk(bool(auth.get("credential", {}).get("capabilities")), "auth.capabilities", "capability list present")
         chk(bool(auth.get("public_key")), "auth.public_key", "identity public key present")
+        # AU-2 信任链：CA → Agent（外部 CA 签发身份证书）。cert_valid 与 certificate 存在一致；
+        # credential.public_key 与 certificate.payload.public_key 一致（第三方先信 CA 根再信 Agent 公钥）。
+        if auth.get("trust_chain") == "ca->agent":
+            cert = auth.get("certificate")
+            chk(bool(cert), "auth.certificate", "CA-issued identity certificate present")
+            if cert:
+                chk(bool(cert.get("ca_public_key")), "auth.cert.ca_pub", "CA public key (trust root) present")
+                chk(bool(cert.get("signature")), "auth.cert.signature", "CA signature present")
+                chk(cert.get("payload", {}).get("issuer") == "lume-ca-001", "auth.cert.issuer", "CA issuer bound")
+                chk(cert.get("payload", {}).get("agent_id") == auth.get("agent_id"),
+                    "auth.cert.agent", "certificate agent_id matches")
+                # 证书证明的 Agent 公钥 == 凭证签名验证用公钥（信任链一致）
+                chk(cert.get("payload", {}).get("public_key") == auth.get("public_key"),
+                    "auth.cert.pubkey", "certificate public_key == credential verify public_key")
+                chk(auth.get("cert_valid") is True, "auth.cert.valid", "certificate valid (CA sig + expiry)")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

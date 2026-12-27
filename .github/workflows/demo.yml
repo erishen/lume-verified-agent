@@ -380,6 +380,24 @@ jobs:
           else
             echo "OK: expired credential -> tool calls NOT authenticated (identity is not just a declaration)"
           fi
+          # ③ 深化：外部 CA 签发身份证书（信任链 CA→agent）+ 密钥守卫（私钥隔离）→ 契约 AU-2 证书链过
+          make clean >/dev/null 2>&1 || true
+          node auth/agent-auth.mjs keygen >/dev/null 2>&1 || true
+          rm -f build/ca.key build/ca.pub build/agent-cert.json
+          node auth/ca.mjs keygen >/dev/null 2>&1 || { echo "::error::ca keygen failed"; exit 1; }
+          node auth/ca.mjs issue --ca build/ca.key --pub build/agent.pub --agent lume-agent-001 >/dev/null 2>&1 || { echo "::error::ca issue failed"; exit 1; }
+          node auth/ca.mjs verify-cert build/agent-cert.json >/dev/null 2>&1 || { echo "::error::ca cert invalid"; exit 1; }
+          LUME_AUTH_TTL=300 bash scripts/agent-run.sh >/tmp/ca-run.log 2>&1 || { echo "::error::ca run failed"; cat /tmp/ca-run.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::ca contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; assert a['trust_chain']=='ca->agent' and a['cert_valid'] and a['certificate']['payload']['issuer']=='lume-ca-001' and all(t['verified'] for t in a['per_tool']), 'ca trust chain should be valid'; print('OK: CA-issued identity certificate (trust chain CA->agent) + key guard, %d tool calls authenticated' % len(a['per_tool']))"
+          # ④ 深化反例：篡改 CA 证书（换公钥）→ CA verify-cert 失败 → 信任链断
+          python3 -c "import json; c=json.load(open('build/agent-cert.json')); c['payload']['public_key']='-----BEGIN PUBLIC KEY-----\\nMIIB\\n-----END PUBLIC KEY-----'; json.dump(c,open('build/agent-cert.json','w'))"
+          if node auth/ca.mjs verify-cert build/agent-cert.json >/dev/null 2>&1; then
+            echo "::error::tampered CA cert should be INVALID"; exit 1
+          else
+            echo "OK: tampered CA cert -> trust chain breaks (identity cannot be forged, third party detects)"
+          fi
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

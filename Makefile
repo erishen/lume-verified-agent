@@ -18,6 +18,8 @@
 #   make demo-external-version  # Data-source versioning: modify raw -> version changes -> snapshot retained
 #   make demo-auth          # Agent authentication: identity key + short-lived credential + capability -> evidence.authentication
 #   make demo-auth-expired  # Authentication counter-example: expired credential -> tool calls NOT authenticated
+#   make demo-ca            # Deep-dive: external CA issues identity certificate (trust chain CA->agent) + key guard
+#   make demo-ca-tamper     # Deep-dive counter-example: tamper CA cert (swap public key) -> trust chain breaks
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -30,7 +32,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -185,6 +187,33 @@ demo-auth-expired:
 	@LUME_AUTH_TTL=-1 bash $(S)/agent-run.sh >/tmp/auth-exp.log 2>&1
 	@node auth/agent-auth-bind.mjs --ttl -1 >/dev/null 2>&1 && echo "UNEXPECTED AUTH OK" || echo "AUTH FAIL — expired credential, tool calls not authenticated (identity is not just a declaration)"
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; print('evidence authentication: verified=%s (expired credential -> verified=False, third party can re-run bind to confirm)' % a['verified'])"
+
+# 身份认证深化：外部 CA 签发身份证书（信任链 CA→Agent）+ 身份密钥守卫（私钥隔离）。
+# CA 根（ca.pub 可发布）→ CA 证明的 Agent 公钥 → 凭证签名——第三方先信 CA 根再信 Agent。
+demo-ca:
+	@echo "Authentication deep-dive: external CA issues identity certificate (trust chain CA->agent) + key guard (private key isolated)"
+	@[ -f build/agent.pub ] || node auth/agent-auth.mjs keygen >/dev/null 2>&1
+	@rm -f build/ca.key build/ca.pub build/agent-cert.json
+	@node auth/ca.mjs keygen >/dev/null
+	@node auth/ca.mjs issue --ca build/ca.key --pub build/agent.pub --agent lume-agent-001 >/dev/null
+	@node auth/ca.mjs verify-cert build/agent-cert.json
+	@LUME_AUTH_TTL=300 bash $(S)/agent-run.sh >/tmp/ca-run.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; ok=a['verified'] and a['trust_chain']=='ca->agent' and a['cert_valid'] and a['certificate']['payload']['issuer']=='lume-ca-001'; print('CA CHAIN OK' if ok else 'CA CHAIN FAIL', '- trust_chain=%s cert_valid=%s, %d tool calls authenticated via CA-bound identity' % (a['trust_chain'], a['cert_valid'], len(a['per_tool']))); print('  trust: CA root(ca.pub) -> agent cert -> short-lived credential -> tool-level capability')"
+
+# 身份认证深化反例：篡改 CA 证书（换 Agent 公钥）→ CA verify-cert 失败 → 信任链断。
+# 第三方用 CA 根验证，发现证书不是 CA 签发的——身份不可冒用。
+demo-ca-tamper:
+	@echo "Authentication deep-dive counter-example: tamper CA-issued cert (swap public key) -> trust chain breaks"
+	@[ -f build/agent.pub ] || node auth/agent-auth.mjs keygen >/dev/null 2>&1
+	@rm -f build/ca.key build/ca.pub build/agent-cert.json
+	@node auth/ca.mjs keygen >/dev/null
+	@node auth/ca.mjs issue --ca build/ca.key --pub build/agent.pub --agent lume-agent-001 >/dev/null
+	@echo "--- before tamper ---"
+	@node auth/ca.mjs verify-cert build/agent-cert.json
+	@python3 -c "import json; c=json.load(open('build/agent-cert.json')); c['payload']['public_key']='-----BEGIN PUBLIC KEY-----\\nMIIB\\n-----END PUBLIC KEY-----'; json.dump(c,open('build/agent-cert.json','w'))"
+	@echo "--- after tamper (swap agent public key) ---"
+	@node auth/ca.mjs verify-cert build/agent-cert.json && echo "UNEXPECTED CERT VALID" || echo "CERT INVALID — CA signature no longer matches (third party with CA root detects the tamper, identity cannot be forged)"
 
 # 可信根强化（评审技术问题 #2）：append-only 事件日志 + 外部只读 Evidence 存储 + 可信时间戳。
 # LUME_TRUSTROOT=1 → 事件追加写（哈希链，不覆盖）+ evidence 写只读存储（写一次 + chmod 0444）；

@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 /**
- * agent-auth-bind.mjs — Agent 身份认证绑定（从 plan 派生 → 签发 → 逐工具验证）。
+ * agent-auth-bind.mjs — Agent 身份认证绑定（从 plan 派生 → CA 签发 → 守卫签名 → 逐工具验证）。
  *
  * 读取 build/agent-plan.json（Agent 决策快照），为每个工具调用派生 tool-level
- * capability（`<permission>:<scope>`），用身份私钥签发**短期执行凭证**，然后
- * 逐工具验证「凭证签名有效 + 未过期 + capability 覆盖 scope」，写
- * build/auth-binding.json（第三方可独立重跑本脚本对比）。
+ * capability（`<permission>:<scope>`），用**身份密钥守卫**（guard.mjs，私钥隔离，不进入
+ * 执行环境）签名**短期执行凭证**，并用**外部 CA** 签发 Agent 身份证书（信任链
+ * CA → Agent，第三方先信 CA 根再信 Agent 公钥）。然后逐工具验证「证书链有效 + 凭证
+ * 签名有效 + 未过期 + capability 覆盖 scope」，写 build/auth-binding.json（第三方可
+ * 独立重跑本脚本对比）。
  *
  * 用法: node auth/agent-auth-bind.mjs [--plan <plan.json>] [--key <priv>]
- *   [-o build/auth-binding.json] [--ttl <secs>]
+ *   [-o build/auth-binding.json] [--ttl <secs>] [--no-ca]
  *   exit 0 = 全部工具认证通过；1 = 至少一个失败（反例场景）。
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createPrivateKey, createPublicKey, sign, verify, randomBytes, generateKeyPairSync } from "node:crypto";
+import { createPublicKey, verify, randomBytes, generateKeyPairSync } from "node:crypto";
+import { execFileSync } from "node:child_process";
 
 const HERE = dirname(dirname(new URL(import.meta.url).pathname).replace(/^\/+/, "/"));
 const argv = process.argv.slice(2);
@@ -22,9 +25,11 @@ const planFile = arg("--plan", join(HERE, "build", "agent-plan.json"));
 const keyFile = arg("--key", join(HERE, "build", "agent.key"));
 const outFile = arg("-o", join(HERE, "build", "auth-binding.json"));
 const ttl = parseInt(arg("--ttl", "300"), 10);
+const useCa = !argv.includes("--no-ca");   // 默认走外部 CA 信任链；--no-ca 回退自签（反例/兼容）
 
 const plan = JSON.parse(readFileSync(planFile, "utf8"));
-// 身份密钥对：若缺失自动生成（自包含；私钥 chmod 600 仅属主）
+
+// 身份密钥对：若缺失自动生成（自包含；私钥 chmod 600 仅属主，**只被守卫进程读取**）
 if (!existsSync(keyFile)) {
   mkdirSync(dirname(keyFile), { recursive: true });
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -32,44 +37,82 @@ if (!existsSync(keyFile)) {
   writeFileSync(keyFile.replace(/\.key$/, ".pub"), publicKey.export({ type: "spki", format: "pem" }));
   chmodSync(keyFile, 0o600);
 }
-const privKey = readFileSync(keyFile, "utf8");
 const pubKey = readFileSync(keyFile.replace(/\.key$/, ".pub"), "utf8");
 
 // 每个工具调用派生 capability（permission:scope）
 const caps = (plan.tool_calls || []).map(tc => `${tc.permission}:${tc.scope}`);
 
-// 短期执行凭证（身份私钥签发）
+// 短期执行凭证 payload（用守卫签名，私钥隔离——不在此进程读私钥）
 const payload = {
   agent_id: plan.agent.agent_id, task: plan.task, capabilities: caps,
   issued_at: Math.floor(Date.now() / 1000),
   expires_at: Math.floor(Date.now() / 1000) + ttl,
   nonce: randomBytes(8).toString("hex"),
 };
-const signature = sign(null, Buffer.from(JSON.stringify(payload), "utf8"), createPrivateKey(privKey)).toString("hex");
-const credential = { payload, signature, public_key: pubKey };
+// 守卫签名：私钥只在 guard.mjs 进程读取，不进入 agent-run / 执行环境
+const payloadFile = join(dirname(outFile), "cred-payload.json");
+writeFileSync(payloadFile, JSON.stringify(payload));
+const signature = execFileSync("node", [join(HERE, "auth", "guard.mjs"), "sign", payloadFile, "--key", keyFile], { encoding: "utf8" }).trim();
 
-// 逐工具验证：签名有效 + 未过期 + capability 覆盖 scope
+// CA 身份证书（信任链 CA → Agent）：若缺失则 CA keygen + issue
+let certificate = null;
+if (useCa) {
+  const certFile = join(HERE, "build", "agent-cert.json");
+  const caKey = join(HERE, "build", "ca.key");
+  if (!existsSync(certFile)) {
+    if (!existsSync(caKey)) execFileSync("node", [join(HERE, "auth", "ca.mjs"), "keygen"], { encoding: "utf8" });
+    execFileSync("node", [join(HERE, "auth", "ca.mjs"), "issue", "--ca", caKey, "--pub", keyFile.replace(/\.key$/, ".pub"),
+      "--agent", plan.agent.agent_id, "-o", certFile], { encoding: "utf8" });
+  }
+  certificate = JSON.parse(readFileSync(certFile, "utf8"));
+}
+
+// 信任链验证：① CA 证书有效（CA 签名 + 未过期）→ ② 从证书取 Agent 公钥 → 验凭证签名
 const now = Math.floor(Date.now() / 1000);
-const sigOk = verify(null, Buffer.from(JSON.stringify(payload), "utf8"), createPublicKey(pubKey), Buffer.from(signature, "hex"));
+let agentPubForVerify = pubKey, certOk = false, certReason = "no-ca";
+if (certificate) {
+  const caSigOk = verify(null, Buffer.from(canon(certificate.payload), "utf8"),
+    createPublicKey(certificate.ca_public_key), Buffer.from(certificate.signature, "hex"));
+  const certNotExpired = now <= certificate.payload.expires_at && now >= certificate.payload.issued_at;
+  certOk = caSigOk && certNotExpired;
+  certReason = caSigOk ? (certNotExpired ? "valid" : "expired") : "ca-sig-invalid";
+  agentPubForVerify = certificate.payload.public_key;
+}
+const sigOk = verify(null, Buffer.from(canon(payload), "utf8"), createPublicKey(agentPubForVerify), Buffer.from(signature, "hex"));
 const notExpired = now <= payload.expires_at && now >= payload.issued_at;
 const per_tool = (plan.tool_calls || []).map(tc => {
   const cap = `${tc.permission}:${tc.scope}`;
   const covered = payload.capabilities.includes(cap);
-  return { seq: tc.seq, name: tc.name, capability: cap, verified: sigOk && notExpired && covered };
+  return { seq: tc.seq, name: tc.name, capability: cap, verified: certOk && sigOk && notExpired && covered };
 });
-const allOk = sigOk && notExpired && per_tool.every(t => t.verified);
+const allOk = certOk && sigOk && notExpired && per_tool.every(t => t.verified);
 
 const binding = {
   agent_id: plan.agent.agent_id, task: plan.task,
-  credential, public_key: pubKey, verified: allOk,
+  credential: { payload, signature, public_key: agentPubForVerify },
+  public_key: agentPubForVerify, verified: allOk,
   signature_valid: sigOk, not_expired: notExpired,
   issued_at: payload.issued_at, expires_at: payload.expires_at, per_tool,
+  // 信任链：CA → Agent（第三方先信 CA 根，再信 CA 证明的 Agent 公钥）
+  trust_chain: useCa ? "ca->agent" : "self-signed",
+  certificate, ca_public_key: certificate ? certificate.ca_public_key : null,
+  cert_valid: certOk, cert_reason: certReason,
   verified_at: new Date().toISOString(),
 };
 mkdirSync(dirname(outFile), { recursive: true });
 writeFileSync(outFile, JSON.stringify(binding, null, 2));
 console.log(`agent-auth binding: agent=${plan.agent.agent_id} task=${plan.task}`);
+console.log(`  trust chain: ${binding.trust_chain} (cert ${certOk ? "valid" : "INVALID:" + certReason})`);
 console.log(`  credential: signature=${sigOk ? "valid" : "INVALID"} expiry=${notExpired ? "valid" : "EXPIRED"} (${ttl}s ttl)`);
 for (const t of per_tool) console.log(`  tool ${t.seq} ${t.name}: capability='${t.capability}' ${t.verified ? "OK" : "FAIL"}`);
-console.log(allOk ? "AUTH OK — all tool calls authenticated (identity key + short-lived credential + capability)" : "AUTH FAIL — one or more tool calls not authenticated");
+console.log(allOk ? "AUTH OK — all tool calls authenticated (CA certificate + key guard + short-lived credential + capability)" : "AUTH FAIL — one or more tool calls not authenticated");
 process.exit(allOk ? 0 : 1);
+
+// 契约 canonical（sort_keys + 紧凑分隔符）——与 verify-contract.py / ca.mjs / trusted-ts.mjs 一致
+function canon(o) {
+  if (o === null) return "null";
+  if (typeof o === "number" || typeof o === "boolean") return String(o);
+  if (typeof o === "string") return JSON.stringify(o);
+  if (Array.isArray(o)) return "[" + o.map(canon).join(",") + "]";
+  return "{" + Object.keys(o).sort().map(k => JSON.stringify(k) + ":" + canon(o[k])).join(",") + "}";
+}

@@ -259,6 +259,20 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
   **身份不是声明**：即使 evidence 声称是某 Agent，拿不出未过期、签名有效、capability 覆盖 scope
   的凭证，第三方验 auth 即失败。
 
+**深化（`make demo-ca`）——把信任链从自签升级为外部 CA**：
+
+- **外部 CA 签发身份证书**：`auth/ca.mjs`——CA（可信第三方，`build/ca.key` chmod 600）对 Agent
+  的身份公钥签发**身份证书**（`{serial, issuer, agent_id, public_key, issued_at, expires_at}`），
+  `ca.pub` 可发布；第三方验证时**先信 CA 根**，再信 CA 证明的 Agent 公钥——信任链
+  **CA → Agent**（不再自签：Agent 自己证明自己的公钥）。
+- **身份密钥守卫**：`auth/guard.mjs`——身份私钥**只在守卫进程读取**（`build/agent.key`
+  chmod 600），签名委托守卫执行，私钥**不进入 agent-run / 执行环境**。
+- **信任链进 evidence**：`evidence.agent.authentication` 增加 `trust_chain="ca->agent"` +
+  `certificate`（CA 签名）+ `ca_public_key` + `cert_valid`——第三方用 CA 根重跑 verify-cert
+  对比。
+- **反例 `make demo-ca-tamper`**：篡改证书（换 Agent 公钥）→ **CA 签名不再匹配**——
+  第三方持 CA 根检测到篡改，**身份不可冒用**。
+
 ## 可信根强化（评审技术问题 #2）
 
 `make demo-trustroot` —— **补可信根**：即使攻击者能控制运行环境改写 evidence，这些机制
@@ -365,6 +379,12 @@ make demo-auth
 
 # 身份认证反例：凭证过期 → 工具未认证（身份不是声明）
 make demo-auth-expired
+
+# 身份认证深化：外部 CA 签发身份证书（信任链 CA→agent）+ 身份密钥守卫（私钥隔离）
+make demo-ca
+
+# 身份认证深化反例：篡改 CA 证书（换公钥）→ 信任链断（身份不可冒用）
+make demo-ca-tamper
 
 # 可信根：append-only 事件日志 + 只读 Evidence 存储 + 可信时间戳
 make demo-trustroot

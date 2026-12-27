@@ -89,7 +89,8 @@ if enf_f and os.path.exists(enf_f):
     try: enf = json.load(open(enf_f))
     except Exception: enf = None
 # 身份认证（Authentication 层）：读 auth-binding.json（agent-auth-bind.mjs 产出）
-# ——短期执行凭证（身份私钥签发）+ 逐工具 capability 验证。第三方可重跑 bind 对比。
+# ——CA 身份证书（信任链 CA→Agent）+ 守卫签名短期执行凭证 + 逐工具 capability 验证。
+#    第三方可重跑 bind 对比（CA 根 → Agent 公钥 → 凭证签名）。
 agent_auth = None
 auth_f = os.path.join(HERE, "build", "auth-binding.json")
 if os.path.exists(auth_f):
@@ -106,6 +107,12 @@ if os.path.exists(auth_f):
                            "issued_at": b["credential"]["payload"].get("issued_at"),
                            "expires_at": b["credential"]["payload"].get("expires_at")},
             "per_tool": b.get("per_tool"),
+            # 信任链：外部 CA 签发 Agent 身份证书（第三方先信 CA 根，再信 Agent 公钥）
+            "trust_chain": b.get("trust_chain", "self-signed"),
+            "cert_valid": b.get("cert_valid"),
+            "cert_reason": b.get("cert_reason"),
+            "certificate": b.get("certificate"),
+            "ca_public_key": b.get("ca_public_key"),
         }
     except Exception:
         agent_auth = None

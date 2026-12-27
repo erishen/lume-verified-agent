@@ -311,6 +311,23 @@ identity authentication** (review technical issue #1):
   is a given agent, without an unexpired, validly-signed, scope-covering credential a third party's
   auth check fails.
 
+**Deep-dive (`make demo-ca`) — upgrades the trust chain from self-signed to external CA**:
+
+- **External CA issues an identity certificate**: `auth/ca.mjs` — the CA (trusted third party,
+  `build/ca.key` chmod 600) issues an **identity certificate** for the agent's public key
+  (`{serial, issuer, agent_id, public_key, issued_at, expires_at}`); `ca.pub` is publishable; a
+  verifier **trusts the CA root first**, then the agent public key the CA attests — trust chain
+  **CA → agent** (no longer self-signed: the agent proving its own public key).
+- **Identity key guard**: `auth/guard.mjs` — the identity private key is **read only in the guard
+  process** (`build/agent.key` chmod 600); signing is delegated to the guard, the private key
+  **never enters agent-run / the execution environment**.
+- **Trust chain in evidence**: `evidence.agent.authentication` adds `trust_chain="ca->agent"` +
+  `certificate` (CA signature) + `ca_public_key` + `cert_valid` — a third party re-runs
+  verify-cert with the CA root to compare.
+- **Counter-example `make demo-ca-tamper`**: tamper the certificate (swap the agent public key) →
+  **CA signature no longer matches** — a third party with the CA root detects the tamper,
+  **the identity cannot be forged**.
+
 ## Trust-root hardening (review technical issue #2)
 
 `make demo-trustroot` — **adds the trust root**: even if an attacker controls the runtime and
@@ -433,6 +450,12 @@ make demo-auth
 
 # Authentication counter-example: expired credential -> tool calls NOT authenticated (identity is not a declaration)
 make demo-auth-expired
+
+# Authentication deep-dive: external CA issues identity certificate (trust chain CA->agent) + key guard (private key isolated)
+make demo-ca
+
+# Authentication deep-dive counter-example: tamper CA cert (swap public key) -> trust chain breaks (identity cannot be forged)
+make demo-ca-tamper
 
 # Trust root: append-only event log + read-only evidence store + trusted timestamp
 make demo-trustroot
