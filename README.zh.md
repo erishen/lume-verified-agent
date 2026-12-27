@@ -73,6 +73,18 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
 - 这直接证明「**Agent 不能执行未经验证的代码 / 不能绕过权限控制**」——被拦截的调用
   从未产生副作用，且证据可被第三方独立验证。
 
+**深化（`make demo-capability`）——capability 细粒度到数据行/列**：
+
+- **capability 语法扩展**：read_data 的 capability 从工具级细化为数据范围级——
+  `read:data/sample.lume:rows[0:5]:cols[PRODUCTS,CATEGORIES,PRICES,UNITS]`
+  （`permission:scope:rows[...]:cols[...]`）；per_tool 记录 `scope_detail`。
+- **policy-engine 按数据范围实际判定**：read_data 时把请求范围（plan input 的 rows/cols）
+  传给 policy-engine，校验请求区间合法且**落在数据源行数内**（`rows[0:N]` 中 N ≤ 数据行数）；
+  越界 → `DENY:data range ... exceeds allowed rows`。
+- **反例 `make demo-capability-overscope`**：`LUME_READ_OVERSCOPE=1` 请求 `rows[0:15]`
+  （超出 5 行）→ policy **DENY** + capability **不覆盖** → **执行前拦截**（无副作用）——
+  授权决定「能读到哪些行/列」，越界即拒。
+
 ### 人工审批（Human-in-the-loop，绑定 run_id + event_id + input_hash）
 
 `LUME_APPROVAL_REQUIRED=1` 时，`run-verified.sh` 在 `verify → build` 之间插入**真实审批
@@ -385,6 +397,12 @@ make demo-ca
 
 # 身份认证深化反例：篡改 CA 证书（换公钥）→ 信任链断（身份不可冒用）
 make demo-ca-tamper
+
+# 授权深化：capability 细粒度到数据行/列（请求范围 → policy-engine 按范围判定）
+make demo-capability
+
+# 授权深化反例：请求 rows 超出数据范围 → DENY + capability 不覆盖（执行前拦截）
+make demo-capability-overscope
 
 # 可信根：append-only 事件日志 + 只读 Evidence 存储 + 可信时间戳
 make demo-trustroot

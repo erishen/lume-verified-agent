@@ -39,8 +39,22 @@ if (!existsSync(keyFile)) {
 }
 const pubKey = readFileSync(keyFile.replace(/\.key$/, ".pub"), "utf8");
 
-// 每个工具调用派生 capability（permission:scope）
-const caps = (plan.tool_calls || []).map(tc => `${tc.permission}:${tc.scope}`);
+// 每个工具调用派生 capability（permission:scope，read_data 深化为数据范围级）
+//   read:data/sample.lume:rows[0:5]:cols[PRODUCTS,CATEGORIES,PRICES,UNITS]
+// ——capability 细粒度到数据行/列：授权决定「能读到哪些行/列」，越界 → 不覆盖。
+const data_rows = (plan.data_source || {}).rows || 5;
+const caps = (plan.tool_calls || []).map(tc => {
+  const base = `${tc.permission}:${tc.scope}`;
+  if (tc.name === "read_data") {
+    const _in = tc.input || {};
+    const _rows = _in.rows || [], _cols = _in.cols || [];
+    const r = (_rows.length === 2) ? `rows[${_rows[0]}:${_rows[1]}]` : "";
+    const c = (_cols.length) ? `cols[${_cols.join(",")}]` : "";
+    const detail = [r, c].filter(Boolean).join(":");
+    return detail ? `${base}:${detail}` : base;
+  }
+  return base;
+});
 
 // 短期执行凭证 payload（用守卫签名，私钥隔离——不在此进程读私钥）
 const payload = {
@@ -81,9 +95,21 @@ if (certificate) {
 const sigOk = verify(null, Buffer.from(canon(payload), "utf8"), createPublicKey(agentPubForVerify), Buffer.from(signature, "hex"));
 const notExpired = now <= payload.expires_at && now >= payload.issued_at;
 const per_tool = (plan.tool_calls || []).map(tc => {
-  const cap = `${tc.permission}:${tc.scope}`;
-  const covered = payload.capabilities.includes(cap);
-  return { seq: tc.seq, name: tc.name, capability: cap, verified: certOk && sigOk && notExpired && covered };
+  const base = `${tc.permission}:${tc.scope}`;
+  // 完整 capability（read_data 带数据范围），与 caps 数组一致
+  let cap = base, scopeDetail = null, rangeOverscope = false;
+  if (tc.name === "read_data") {
+    const _in = tc.input || {};
+    const _rows = _in.rows || [], _cols = _in.cols || [];
+    const r = (_rows.length === 2) ? `rows[${_rows[0]}:${_rows[1]}]` : "";
+    const c = (_cols.length) ? `cols[${_cols.join(",")}]` : "";
+    scopeDetail = [r, c].filter(Boolean).join(":") || null;
+    if (scopeDetail) cap = `${base}:${scopeDetail}`;
+    if (_rows.length === 2 && _rows[1] > data_rows) rangeOverscope = true;
+  }
+  const covered = payload.capabilities.includes(cap) && !rangeOverscope;
+  return { seq: tc.seq, name: tc.name, capability: cap, scope_detail: scopeDetail,
+           verified: certOk && sigOk && notExpired && covered };
 });
 const allOk = certOk && sigOk && notExpired && per_tool.every(t => t.verified);
 

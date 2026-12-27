@@ -20,6 +20,8 @@
 #   make demo-auth-expired  # Authentication counter-example: expired credential -> tool calls NOT authenticated
 #   make demo-ca            # Deep-dive: external CA issues identity certificate (trust chain CA->agent) + key guard
 #   make demo-ca-tamper     # Deep-dive counter-example: tamper CA cert (swap public key) -> trust chain breaks
+#   make demo-capability    # Deep-dive: capability granularity to data rows/cols (request range -> policy decides by range)
+#   make demo-capability-overscope  # Deep-dive counter-example: request rows beyond range -> DENY + not covering
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -32,7 +34,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-capability demo-capability-overscope demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -214,6 +216,21 @@ demo-ca-tamper:
 	@python3 -c "import json; c=json.load(open('build/agent-cert.json')); c['payload']['public_key']='-----BEGIN PUBLIC KEY-----\\nMIIB\\n-----END PUBLIC KEY-----'; json.dump(c,open('build/agent-cert.json','w'))"
 	@echo "--- after tamper (swap agent public key) ---"
 	@node auth/ca.mjs verify-cert build/agent-cert.json && echo "UNEXPECTED CERT VALID" || echo "CERT INVALID — CA signature no longer matches (third party with CA root detects the tamper, identity cannot be forged)"
+
+# 授权深化：capability 细粒度到数据行/列——read_data 请求范围（rows/cols）由
+# policy-engine 按数据范围实际判定；越界（超出数据源行数）→ DENY（执行前拦截）。
+demo-capability:
+	@echo "Authorization deep-dive: capability granularity to data rows/cols (request range -> policy-engine decides by range)"
+	@bash $(S)/agent-run.sh >/tmp/cap.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; ok=rd['verified'] and rd['scope_detail'] and rd['capability'].endswith('rows[0:5]:cols[PRODUCTS,CATEGORIES,PRICES,UNITS]'); print('CAPABILITY OK' if ok else 'CAPABILITY FAIL', '- read_data capability:', rd['capability']); print('  granularity: rows[0:5] within data rows, cols=[PRODUCTS,CATEGORIES,PRICES,UNITS] (permission:scope:rows:cols)')"
+
+# 授权深化反例：请求读取超出数据范围（rows[0:15] > 5 行）→ policy DENY + capability 不覆盖
+# → 执行前拦截（无副作用）——授权决定「能读到哪些行/列」，越界即拒。
+demo-capability-overscope:
+	@echo "Authorization deep-dive counter-example: request rows beyond data range -> policy DENY + capability NOT covering -> intercepted"
+	@LUME_READ_OVERSCOPE=1 bash $(S)/agent-run.sh >/tmp/cap-ov.log 2>&1 || true
+	@python3 -c "import json,glob,os; ev=sorted(glob.glob('evidence/*.json'), key=lambda f: os.path.getmtime(f))[-1]; e=json.load(open(ev)); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; denied='DENY' in d['decision'] and not d['authorized']; cap_fail=not rd['verified']; print('OVERSCORE DENIED' if (denied and cap_fail) else 'UNEXPECTED ALLOW', '- policy:', d['decision'][:60]); print('  capability:', rd['capability'][:60], 'verified=%s (rows beyond data -> not covering)' % rd['verified']); print('  -> read_data intercepted before execution (no side effect): granularity to rows/cols enforced')"
 
 # 可信根强化（评审技术问题 #2）：append-only 事件日志 + 外部只读 Evidence 存储 + 可信时间戳。
 # LUME_TRUSTROOT=1 → 事件追加写（哈希链，不覆盖）+ evidence 写只读存储（写一次 + chmod 0444）；

@@ -113,6 +113,7 @@ agent.chain =
 | Agent 身份认证（Authentication 层） | `auth/agent-auth.mjs`（**身份密钥** Ed25519 keygen + **短期执行凭证** issue（签名 {agent_id, task, capabilities[], issued_at, expires_at, nonce}）+ **verify**（公钥验签 + 未过期 + capability 覆盖 scope））+ `auth/agent-auth-bind.mjs`（从 plan 派生 tool-level capability（`<permission>:<scope>`）→ 签发凭证 → 逐工具验证 → `build/auth-binding.json` → `evidence.agent.authentication`（`verified`/`signature_valid`/`not_expired`/`per_tool[]`/`public_key`）；`LUME_AUTH_TTL` 默认 300s；**反例** `LUME_AUTH_TTL=-1`（凭证过期 → 工具未认证，第三方重跑 bind 可见）；`make demo-auth` / `demo-auth-expired` | `auth/` + `agent-run.sh` + `run-verified.sh` + `contracts/verify-contract.py` |
 | 可信根强化（append-only + 只读存储 + 时间戳 + 密钥轮换） | `trustroot/append-log.mjs`（**append-only 哈希链事件日志**：`{seq, prev_hash, payload, hash}`，只追加不覆盖；verify 重算链，篡改任一条 → 断）+ `trustroot/evidence-store.mjs`（**外部只读 Evidence 存储**：写一次拒绝覆盖 + chmod 0444；verify 重算 sha256 + 只读位）+ `trustroot/trusted-ts.mjs`（**可信时间戳**：独立进程持 TS 密钥签 {evidence_sha, timestamp} → `evidence.trusted_timestamp`，Agent 无法伪造）+ `trustroot/keyring.mjs`（**密钥轮换/撤销**：`store/keys.json` 登记 active/rotated/revoked；rotate 生成新密钥标旧 rotated，revoke 标 revoked；verify 只认 active——rotated/revoked 签名不再受信）；`LUME_TRUSTROOT=1` / `LUME_TRUSTED_TS=1` 接入；`make demo-trustroot` / `demo-trustroot-tamper` / `demo-key-rotate` | `trustroot/` + `run-verified.sh` + `contracts/verify-contract.py` |
 | 身份认证深化（外部 CA + 密钥守卫） | `auth/ca.mjs`（**外部 CA 签发身份证书**：CA 根密钥对（`build/ca.key` chmod 600）→ 对 Agent 身份公钥签 {serial, issuer, agent_id, public_key, issued_at, expires_at} → `build/agent-cert.json`；`verify-cert` 用 CA 根验签——信任链 **CA → Agent**，第三方先信 CA 根再信 Agent 公钥）+ `auth/guard.mjs`（**身份密钥守卫**：身份私钥只在守卫进程读取（`build/agent.key` chmod 600），签名委托守卫执行，私钥不进入 agent-run/执行环境）+ `agent-auth-bind.mjs` 改造（守卫签名 + CA 证书链 → `evidence.agent.authentication` 增 `trust_chain`/`certificate`/`ca_public_key`/`cert_valid`）+ `verify-contract.py` AU-2（证书链自洽：cert_valid 与 certificate 一致、证书公钥 == 凭证验证公钥）；**反例** `demo-ca-tamper`（篡改证书换公钥 → CA 签名不匹配 → 身份不可冒用）；`make demo-ca` / `demo-ca-tamper` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
+| 授权深化（capability 细粒度到数据行/列） | `scripts/policy-engine.sh` 扩展（`decide ... <data_range> <data_max_rows>`：read_data 时**按数据范围实际判定**——请求区间合法 + 落在数据源行数内，越界 → `DENY:data range ... exceeds allowed rows`）+ `agent-run.sh`（plan read_data input 加 `rows[0:N]:cols[...]` 请求范围，policy 判定传 data_range/max_rows；`LUME_READ_OVERSCOPE=1` 反例请求 rows[0:15] 超出 5 行）+ `agent-auth-bind.mjs`（capability 派生为 `read:data/sample.lume:rows[0:5]:cols[...]`（`permission:scope:rows:cols`），per_tool 增 `scope_detail`，越界 → capability 不覆盖）；**反例** `demo-capability-overscope`（请求超范围 → policy DENY + capability 不覆盖 → 执行前拦截无副作用）；`make demo-capability` / `demo-capability-overscope` | `scripts/` + `auth/` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -143,7 +144,15 @@ agent.chain =
 
 - **A. Policy Enforcement（执行前授权）**：**已实现**（见 §5）——`authorized` 由
   policy-engine 在执行前实际判定，未授权拦截（无副作用）+ denial 记录。待进一步：
-  更细粒度策略（按工具/角色/数据分类）、策略版本化、denial 审计策略审计日志。
+  **策略版本化**、denial 审计策略审计日志、数据范围策略**与数据版本联动**（capability
+  按 data_source.version 绑定）。
+- **A8. 授权深化（capability 细粒度到数据行/列）**：**已实现**（见 §5）——read_data
+  capability 细化为数据范围级（`read:data/sample.lume:rows[0:5]:cols[...]`，
+  `permission:scope:rows:cols`），policy-engine 按数据范围实际判定（请求区间合法 +
+  落在数据源行数内，越界 → DENY），per_tool 增 `scope_detail`；`make demo-capability` /
+  `demo-capability-overscope`（请求 rows[0:15] 超出 5 行 → DENY + capability 不覆盖 →
+  执行前拦截）。待进一步：**列级权限**（按列敏感度分权）、**行级过滤下推**（数据层裁剪）、
+  **范围与数据版本绑定**。
 - **A5. Agent 身份认证（Authentication 层）**：**已实现**（见 §5）——身份密钥（Ed25519，
   私钥 chmod 600）+ **短期执行凭证**（签名 {agent_id, task, capabilities[], issued_at,
   expires_at, nonce}，`LUME_AUTH_TTL` 默认 300s）+ **tool-level capability**（`<permission>:<scope>`），

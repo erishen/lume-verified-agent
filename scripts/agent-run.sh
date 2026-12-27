@@ -24,7 +24,7 @@ fi
 #    （provider / provider_version / permission / authorized / scope / input）。
 mkdir -p "$HERE/build"
 python3 - "$HERE/build/agent-plan.json" "$TASK" "$CODEGEN" "$MODEL" <<'PY'
-import json, sys, time, socket, hashlib, os
+import json, sys, time, socket, hashlib, os, re
 out, task, prog, model = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 def sha_file(p):
     with open(p, "rb") as f: return hashlib.sha256(f.read()).hexdigest()
@@ -37,9 +37,19 @@ ds_env = os.environ.get("DATA_SOURCE_JSON")
 if ds_env:
     data_source = json.loads(ds_env)
 else:
+    # 数据行数：读 data/sample.lume 的 PRODUCTS 平行数组长度（三后端一致的源）
+    _src = open(os.path.join(os.path.dirname(os.path.dirname(prog)), "data", "sample.lume")).read()
+    _m = re.search(r'PRODUCTS: string\[\] = \[([^\]]*)\]', _src)
+    _rows = len(_m.group(1).split(",")) if _m else 0
     data_source = {"path": "data/sample.lume", "version": "v1",
-                   "sha256": sha_file(os.path.join(os.path.dirname(os.path.dirname(prog)), "data", "sample.lume"))}
+                   "sha256": sha_file(os.path.join(os.path.dirname(os.path.dirname(prog)), "data", "sample.lume")),
+                   "rows": _rows}
 ds_path = data_source.get("path", "data/sample.lume")
+# 数据列（平行数组名）与请求读取范围（capability 细粒度到数据行/列）
+data_cols = ["PRODUCTS", "CATEGORIES", "PRICES", "UNITS"]
+data_rows = int(data_source.get("rows", 5))
+# 反例：LUME_READ_OVERSCOPE=1 → Agent 请求读取超出数据范围的区间（越权，应 DENY）
+req_rows = [0, data_rows + 10] if os.environ.get("LUME_READ_OVERSCOPE") == "1" else [0, data_rows]
 plan = {
     "schema": "lume-agent-plan/2",
     "agent": {
@@ -65,7 +75,7 @@ plan = {
     "tool_calls": [
         {"seq": 1, "name": "read_data", "provider": "lume-core", "provider_version": "0.17.4",
          "permission": "read", "authorized": True, "scope": ds_path,
-         "input": {"source": ds_path}, "status": "ok"},
+         "input": {"source": ds_path, "rows": req_rows, "cols": data_cols}, "status": "ok"},
         {"seq": 2, "name": "generate_program", "provider": "agent-run.sh", "provider_version": "v1",
          "permission": "write", "authorized": True, "scope": rel,
          "input": {"target": rel, "task": task}, "status": "ok"},
@@ -117,12 +127,26 @@ for tc in plan["tool_calls"]:
     # 判定用绝对路径（execute 须与已验证程序逐字节一致），记录保留原始 scope
     decide_scope = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(prog)), scope)) \
         if tool == "execute" and not os.path.isabs(scope) else scope
+    # 深化：capability 细粒度到数据行/列——read_data 时把请求范围（rows/cols）传给
+    # policy-engine 按数据范围实际判定（越界 → DENY）。
+    data_range = ""
+    data_max_rows = ""
+    if tool == "read_data":
+        _in = tc.get("input", {})
+        _rows = _in.get("rows", []); _cols = _in.get("cols", [])
+        if _rows or _cols:
+            _r = "rows[%s:%s]" % (_rows[0], _rows[1]) if len(_rows) == 2 else ""
+            _c = "cols[%s]" % ",".join(_cols) if _cols else ""
+            data_range = ":".join(x for x in [_r, _c] if x)
+        data_max_rows = str(plan.get("data_source", {}).get("rows", 5))
     r = subprocess.run(["bash", os.path.join(S, "policy-engine.sh"), "decide",
-                        tool, decide_scope, policy, prog_norm], capture_output=True, text=True)
+                        tool, decide_scope, policy, prog_norm, data_range, data_max_rows],
+                       capture_output=True, text=True)
     decision = r.stdout.strip()
     allowed = (decision == "ALLOW")
     decisions.append({"seq": tc["seq"], "tool": tool, "scope": scope,
-                      "decision": decision, "authorized": allowed})
+                      "decision": decision, "authorized": allowed,
+                      "data_range": data_range or None})
     tc["authorized"] = allowed
     if not allowed:
         tc["denial"] = {"reason": decision.split(":", 1)[1] if ":" in decision else decision,

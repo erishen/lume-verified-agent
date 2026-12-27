@@ -86,6 +86,20 @@ Policy Decision (policy-engine.sh) → Enforcement (intercept before execution) 
   access control**" — the intercepted call never had a side effect, and the evidence
   is independently verifiable.
 
+**Deep-dive (`make demo-capability`) — capability granularity to data rows/cols**:
+
+- **Capability syntax extended**: the read_data capability is refined from tool-level to
+  data-range-level — `read:data/sample.lume:rows[0:5]:cols[PRODUCTS,CATEGORIES,PRICES,UNITS]`
+  (`permission:scope:rows[...]:cols[...]`); `per_tool` records `scope_detail`.
+- **policy-engine decides by the data range**: for read_data the requested range (the plan
+  input's rows/cols) is passed to the policy-engine, which validates the interval is legal
+  and **falls within the data-source row count** (`rows[0:N]` with N ≤ data rows); out of
+  range → `DENY:data range ... exceeds allowed rows`.
+- **Counter-example `make demo-capability-overscope`**: `LUME_READ_OVERSCOPE=1` requests
+  `rows[0:15]` (beyond 5 rows) → policy **DENY** + capability **not covering** →
+  **intercepted before execution** (no side effect) — authorization decides "which
+  rows/cols can be read"; out of range is refused.
+
 ### Human-in-the-loop approval (binds run_id + event_id + input_hash)
 
 With `LUME_APPROVAL_REQUIRED=1`, `run-verified.sh` inserts a **real approval event**
@@ -456,6 +470,12 @@ make demo-ca
 
 # Authentication deep-dive counter-example: tamper CA cert (swap public key) -> trust chain breaks (identity cannot be forged)
 make demo-ca-tamper
+
+# Authorization deep-dive: capability granularity to data rows/cols (request range -> policy decides by range)
+make demo-capability
+
+# Authorization deep-dive counter-example: request rows beyond data range -> DENY + not covering (intercepted)
+make demo-capability-overscope
 
 # Trust root: append-only event log + read-only evidence store + trusted timestamp
 make demo-trustroot

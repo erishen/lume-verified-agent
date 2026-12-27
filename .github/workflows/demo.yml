@@ -398,6 +398,17 @@ jobs:
           else
             echo "OK: tampered CA cert -> trust chain breaks (identity cannot be forged, third party detects)"
           fi
+          # ⑤ 授权深化：capability 细粒度到数据行/列——请求范围由 policy-engine 按数据范围判定
+          make clean >/dev/null 2>&1 || true
+          bash scripts/agent-run.sh >/tmp/cap.log 2>&1 || { echo "::error::capability run failed"; cat /tmp/cap.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::capability contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; assert rd['verified'] and rd['capability'].endswith('rows[0:5]:cols[PRODUCTS,CATEGORIES,PRICES,UNITS]'), 'read_data granularity capability missing'; print('OK: capability granularity to rows/cols (read_data:', rd['capability'][:55], '... verified)')"
+          # ⑥ 授权深化反例：请求 rows 超出数据范围 → policy DENY + capability 不覆盖（执行前拦截）
+          make clean >/dev/null 2>&1 || true
+          LUME_READ_OVERSCOPE=1 bash scripts/agent-run.sh >/tmp/cap-ov.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; assert 'DENY' in d['decision'] and not d['authorized'] and not rd['verified'], 'overscope should be DENIED'; print('OK: overscope request -> policy DENY + capability not covering (intercepted before execution)')"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |
