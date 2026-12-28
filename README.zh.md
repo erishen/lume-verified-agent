@@ -323,6 +323,22 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
 - **反例 `make demo-ca-revoke`**：吊销 Agent 证书 → `verify-chain` / `verify-cert`
   **REVOKED**——证书全生命周期（签发 → 使用 → 吊销）可追溯，吊销后第三方验证即失败。
 
+**深化 3（`make demo-ocsp`）——OCSP 在线状态 + 短命证书**：上面吊销依赖本地
+CRL 文件；本深化让第三方通过 HTTP **在线**查询证书状态，并用短命证书缩小吊销窗口：
+
+- **在线证书状态（OCSP-like）**：`auth/ocsp.mjs` 提供 HTTP 响应服务（`GET /status/<serial>`
+  返回 `GOOD` / `REVOKED` / `UNKNOWN`）；`ca.mjs revoke` 同步写 CRL + OCSP 状态源；
+  `verify-cert` / `verify-chain --ocsp <url>` 在线检查状态（**fail-closed**：不可达或非
+  GOOD 一律拒绝），无需拉取全量 CRL。
+- **短命证书 + 自动续签**：Agent 证书默认 TTL 300s（`short_lived: true`，
+  `LUME_CERT_TTL` 可调），过期时 `agent-auth-bind.mjs` 由中间 CA 自动重签新 serial
+  （身份公钥不变，吊销窗口 ≤ TTL）；evidence 记录 `cert_short_lived` / `cert_remaining_secs` /
+  `ocsp_url`，契约 AU-5 校验自洽。
+- **反例 `make demo-ocsp-revoke`**：吊销后 OCSP 在线返回 **REVOKED** → `verify-chain --ocsp`
+  **chain INVALID**（第三方实时检测吊销）。
+- **续签演示 `make demo-short-cert`**：签 2s 短命证书 → 过期 → 自动续签 300s 新证书 →
+  链恢复 VALID。
+
 ## 可信根强化（评审技术问题 #2）
 
 `make demo-trustroot` —— **补可信根**：即使攻击者能控制运行环境改写 evidence，这些机制
@@ -459,6 +475,15 @@ make demo-ca-chain
 
 # 身份认证深化 2 反例：吊销证书 → 第三方拒绝（CRL，全生命周期可追溯）
 make demo-ca-revoke
+
+# 身份认证深化 3：OCSP 在线状态（HTTP）+ 短命证书（GOOD）
+make demo-ocsp
+
+# 身份认证深化 3 反例：吊销 → OCSP 在线 REVOKED → 验证拒绝（fail-closed）
+make demo-ocsp-revoke
+
+# 身份认证深化 3：短命证书过期自动续签（身份公钥不变、吊销窗口 <= TTL）
+make demo-short-cert
 
 # 可信根：append-only 事件日志 + 只读 Evidence 存储 + 可信时间戳
 make demo-trustroot

@@ -26,6 +26,8 @@ const keyFile = arg("--key", join(HERE, "build", "agent.key"));
 const outFile = arg("-o", join(HERE, "build", "auth-binding.json"));
 const ttl = parseInt(arg("--ttl", "300"), 10);
 const useCa = !argv.includes("--no-ca");   // 默认走外部 CA 信任链；--no-ca 回退自签（反例/兼容）
+const ocspUrl = process.env.LUME_OCSP_URL || "";
+const certTtl = parseInt(process.env.LUME_CERT_TTL || "300", 10);  // 短命证书默认 300s（缩小吊销窗口）
 
 const plan = JSON.parse(readFileSync(planFile, "utf8"));
 
@@ -92,7 +94,11 @@ if (useCa) {
   const intKey = join(HERE, "build", "ca-int.key");
   const intPub = join(HERE, "build", "ca-int.pub");
   const ca = join(HERE, "auth", "ca.mjs");
-  if (!existsSync(certFile)) {
+  const needIssue = !existsSync(certFile) || (() => {
+    try { return JSON.parse(readFileSync(certFile, "utf8")).payload.expires_at <= Math.floor(Date.now() / 1000); }
+    catch { return true; }
+  })();
+  if (needIssue) {
     if (!existsSync(caKey)) execFileSync("node", [ca, "keygen"], { encoding: "utf8" });
     // 中间 CA 密钥对（根 CA 签发其证书）
     if (!existsSync(intKey)) {
@@ -104,22 +110,26 @@ if (useCa) {
     }
     if (!existsSync(intCertFile)) execFileSync("node", [ca, "issue-ca", "--ca", caKey, "--pub", intPub,
       "--agent", "lume-ca-int-001", "-o", intCertFile], { encoding: "utf8" });
+    // 短命证书自动续签：过期或缺失时由中间 CA 重签（身份公钥不变，吊销窗口 <= certTtl）
     execFileSync("node", [ca, "issue", "--ca", intKey, "--pub", keyFile.replace(/\.key$/, ".pub"),
-      "--agent", plan.agent.agent_id, "-o", certFile], { encoding: "utf8" });
+      "--agent", plan.agent.agent_id, "--ttl", String(certTtl), "--short-lived", "-o", certFile], { encoding: "utf8" });
   }
   certificate = JSON.parse(readFileSync(certFile, "utf8"));
   intCertificate = JSON.parse(readFileSync(intCertFile, "utf8"));
   caRootPub = readFileSync(caKey.replace(/\.key$/, ".pub"), "utf8");
 }
 
-// 信任链验证：① 多级链（根 CA → 中间 CA → Agent，每级验签 + 过期 + CRL）→ ② 从 Agent 证书取公钥验凭证签名
+// 信任链验证：① 多级链（根 CA → 中间 CA → Agent，每级验签 + 过期 + CRL + 可选 OCSP 在线状态）
+// → ② 从 Agent 证书取公钥验凭证签名
 const now = Math.floor(Date.now() / 1000);
 let agentPubForVerify = pubKey, certOk = false, certReason = "no-ca";
 if (certificate) {
   // 用 ca.mjs verify-chain 独立验证多级链（根 CA 公钥 + 中间 CA 证书）
   try {
-    execFileSync("node", [join(HERE, "auth", "ca.mjs"), "verify-chain", join(HERE, "build", "agent-cert.json"),
-      "--root", join(HERE, "build", "ca.pub"), "--int-cert", join(HERE, "build", "ca-int-cert.json")], { encoding: "utf8", stdio: "pipe" });
+    const vcArgs = ["verify-chain", join(HERE, "build", "agent-cert.json"),
+      "--root", join(HERE, "build", "ca.pub"), "--int-cert", join(HERE, "build", "ca-int-cert.json")];
+    if (ocspUrl) vcArgs.push("--ocsp", ocspUrl);
+    execFileSync("node", [join(HERE, "auth", "ca.mjs"), ...vcArgs], { encoding: "utf8", stdio: "pipe" });
     certOk = true; certReason = "valid";
   } catch (e) {
     certOk = false; certReason = "chain-invalid";
@@ -167,6 +177,10 @@ const binding = {
   intermediate_certificate: intCertificate,
   ca_root_public_key: caRootPub,
   cert_valid: certOk, cert_reason: certReason,
+  // OCSP 在线状态 + 短命证书（自动续签，缩小吊销窗口）
+  ocsp_url: ocspUrl || null,
+  cert_short_lived: certificate ? certificate.payload.short_lived === true : false,
+  cert_remaining_secs: certificate ? certificate.payload.expires_at - now : null,
   // 数据版本绑定：授权快照指纹 vs 当前执行数据源指纹（不一致 → 旧授权失效）
   data_binding: auth_binding, current_data_binding: current_binding,
   version_drift: versionDrift,

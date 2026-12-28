@@ -115,6 +115,10 @@ if os.path.exists(auth_f):
             "ca_public_key": b.get("ca_public_key"),
             "intermediate_certificate": b.get("intermediate_certificate"),
             "ca_root_public_key": b.get("ca_root_public_key"),
+            # OCSP 在线状态 + 短命证书（自动续签，缩小吊销窗口）
+            "ocsp_url": b.get("ocsp_url"),
+            "cert_short_lived": b.get("cert_short_lived"),
+            "cert_remaining_secs": b.get("cert_remaining_secs"),
             # 范围与数据版本绑定：授权快照 vs 当前数据源（不一致 → 旧授权失效）
             "data_binding": b.get("data_binding"),
             "current_data_binding": b.get("current_data_binding"),

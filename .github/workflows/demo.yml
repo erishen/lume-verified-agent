@@ -444,6 +444,30 @@ jobs:
           EV=$(ls -t evidence/*.json | head -1)
           python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::data-version-drift contract broken"; exit 1; }
           python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; assert 'DENY' in d['decision'] and 'version drift' in d['decision'] and not d['authorized'] and not rd['verified'], 'data version drift should be DENIED'; print('OK: data source updated -> stale capability DENY + not covering (must re-authorize)')"
+          # ⑬ 身份认证深化 3（OCSP 在线状态 + 短命证书）：HTTP 在线查询 GOOD + 短命证书字段
+          make clean >/dev/null 2>&1 || true
+          rm -f store/ocsp-status.json store/crl.json
+          bash scripts/agent-run.sh >/tmp/ocsp.log 2>&1 || { echo "::error::ocsp run failed"; cat /tmp/ocsp.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::ocsp contract broken"; exit 1; }
+          python3 -c "import json; a=json.load(open('build/auth-binding.json')); c=a['certificate']['payload']; assert a['cert_short_lived'] is True and c['short_lived'] is True and c['expires_at']-c['issued_at']==300 and a['cert_valid'] and a['verified'], 'short-lived cert missing'; print('OK: short-lived certificate (ttl=300s, auto-renewable) bound in evidence')"
+          node auth/ocsp.mjs check --cert build/agent-cert.json | grep -q "chain VALID" || { echo "::error::ocsp GOOD check failed"; exit 1; }
+          echo "OK: OCSP online responder (HTTP) returns GOOD for valid short-lived certificate"
+          # ⑭ 身份认证深化 3 反例：吊销 → OCSP 在线 REVOKED → verify-chain --ocsp 拒绝（fail-closed）
+          node auth/ca.mjs revoke build/agent-cert.json --reason key-compromise >/dev/null
+          if node auth/ocsp.mjs check --cert build/agent-cert.json | grep -q "chain VALID"; then
+            echo "::error::revoked cert should be rejected by OCSP"; exit 1
+          else
+            echo "OK: certificate revoked -> OCSP online REVOKED -> chain INVALID (fail-closed)"
+          fi
+          # ⑮ 短命证书过期自动续签（身份公钥不变，吊销窗口 <= TTL）
+          make clean >/dev/null 2>&1 || true
+          rm -f store/ocsp-status.json store/crl.json
+          LUME_CERT_TTL=2 bash scripts/agent-run.sh >/tmp/sc.log 2>&1 || { echo "::error::short-cert run failed"; cat /tmp/sc.log; exit 1; }
+          OLD=$(python3 -c "import json; print(json.load(open('build/agent-cert.json'))['payload']['serial'])")
+          sleep 3
+          LUME_CERT_TTL=300 node auth/agent-auth-bind.mjs >/tmp/sc-renew.log 2>&1 || { echo "::error::short-cert renewal failed"; cat /tmp/sc-renew.log; exit 1; }
+          python3 -c "import json; a=json.load(open('build/auth-binding.json')); c=a['certificate']['payload']; assert a['cert_short_lived'] and a['cert_valid'] and c['serial']!='$OLD' and c['expires_at']-c['issued_at']==300, 'renewal should rotate serial'; print('OK: short-lived cert auto-renewed on expiry (serial rotated, same identity key)')"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

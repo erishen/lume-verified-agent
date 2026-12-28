@@ -393,6 +393,24 @@ identity authentication** (review technical issue #1):
   `verify-cert` **REVOKED** — the certificate full lifecycle (issue → use → revoke) is traceable;
   after revocation a third-party verification fails.
 
+**Deep-dive 3 (`make demo-ocsp`) — OCSP online status + short-lived certificates**: the
+above relies on a local CRL file; this deep-dive lets a third party check certificate status
+**online** over HTTP and narrows the revocation window with short-lived certificates:
+
+- **Online certificate status (OCSP-like)**: `auth/ocsp.mjs` exposes an HTTP responder
+  (`GET /status/<serial>` → `GOOD` / `REVOKED` / `UNKNOWN`); `ca.mjs revoke` writes both CRL
+  and the OCSP status store; `verify-cert` / `verify-chain --ocsp <url>` checks status online
+  (**fail-closed**: unreachable or non-GOOD is rejected), without pulling the full CRL.
+- **Short-lived certificates + auto-renewal**: the agent certificate defaults to TTL 300s
+  (`short_lived: true`, tunable via `LUME_CERT_TTL`); on expiry `agent-auth-bind.mjs`
+  automatically re-issues a new serial via the intermediate CA (same identity public key,
+  revocation window ≤ TTL); evidence records `cert_short_lived` / `cert_remaining_secs` /
+  `ocsp_url`, and contract AU-5 checks self-consistency.
+- **Counter-example `make demo-ocsp-revoke`**: after revocation the OCSP responder returns
+  **REVOKED** → `verify-chain --ocsp` **chain INVALID** (third party detects revocation online).
+- **Renewal demo `make demo-short-cert`**: issue a 2s short-lived cert → expiry → auto-renew
+  to a fresh 300s cert → chain VALID again.
+
 ## Trust-root hardening (review technical issue #2)
 
 `make demo-trustroot` — **adds the trust root**: even if an attacker controls the runtime and
@@ -545,6 +563,15 @@ make demo-ca-chain
 
 # Authentication deep-dive 2 counter-example: revoke certificate -> third party rejects (CRL, full lifecycle)
 make demo-ca-revoke
+
+# Authentication deep-dive 3: OCSP online status (HTTP) + short-lived certificate (GOOD)
+make demo-ocsp
+
+# Authentication deep-dive 3 counter-example: revoke -> OCSP online REVOKED -> chain INVALID
+make demo-ocsp-revoke
+
+# Authentication deep-dive 3: short-lived cert auto-renewal on expiry (window <= TTL)
+make demo-short-cert
 
 # Trust root: append-only event log + read-only evidence store + trusted timestamp
 make demo-trustroot

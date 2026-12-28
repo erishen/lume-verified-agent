@@ -218,6 +218,16 @@ def main(evf):
             if rd_pt2:
                 chk(rd_pt2[0].get("verified") is False, "auth.ver.drift.cover",
                     "data version drift -> capability NOT covering (must re-authorize)")
+    # AU-5 OCSP 在线状态 + 短命证书：短命标记与证书 payload 一致；
+    # 若绑定 OCSP 响应方 URL，evidence 记录该在线状态源（离线契约不依赖在线服务可达）。
+    if auth:
+        cert_pl = (auth.get("certificate") or {}).get("payload") or {}
+        if auth.get("cert_short_lived") is not None:
+            chk(auth.get("cert_short_lived") is (cert_pl.get("short_lived") is True),
+                "auth.ocsp.short", "cert_short_lived matches certificate payload")
+        if auth.get("ocsp_url"):
+            chk(str(auth.get("ocsp_url")).startswith("http"),
+                "auth.ocsp.url", "OCSP online responder URL bound in evidence")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

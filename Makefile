@@ -28,6 +28,9 @@
 #   make demo-column-sensitive  # Deep-dive 3 counter-example: request sensitive column -> DENY + not covering
 #   make demo-data-version      # Deep-dive 4: capability binds data snapshot version@sha256[:12]
 #   make demo-data-version-drift    # Deep-dive 4 counter-example: data source updated -> stale capability DENY
+#   make demo-ocsp      # Identity deep-dive 3: OCSP online status over HTTP + short-lived cert (good)
+#   make demo-ocsp-revoke   # Identity deep-dive 3 counter-example: revoke -> OCSP REVOKED (online)
+#   make demo-short-cert    # Identity deep-dive 3: short-lived cert auto-renewal on expiry
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -40,7 +43,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -379,6 +382,47 @@ demo-tamper:
 	@echo "// tamper: source modified after verification" >> /tmp/lume-va-tamper.lume
 	@echo "== tamper test: modified source should break the chain =="
 	@bash $(S)/verify-chain.sh /tmp/lume-va-tamper.lume || true
+
+# 身份认证深化 3（OCSP 在线状态 + 短命证书）：第三方通过 HTTP 在线查询证书 serial
+# 状态（GOOD/REVOKED/UNKNOWN，fail-closed），无需拉取全量 CRL；短命证书默认 300s
+# 自动续签，缩小吊销窗口。
+demo-ocsp:
+	@echo "Identity deep-dive 3: OCSP online status (HTTP) + short-lived certificate (GOOD)"
+	@make clean >/dev/null 2>&1
+	@rm -f store/ocsp-status.json store/crl.json
+	@bash $(S)/agent-run.sh >/tmp/ocsp.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@python3 -c "import json; a=json.load(open('build/auth-binding.json')); print('  short-lived cert: short_lived=%s ttl=%ss remaining=%ss' % (a['cert_short_lived'], a['certificate']['payload']['expires_at']-a['certificate']['payload']['issued_at'], a['cert_remaining_secs']))"
+	@node auth/ocsp.mjs check --cert build/agent-cert.json 2>&1 | tail -4
+	@echo "OCSP OK — online responder returns GOOD, short-lived certificate valid"
+
+# 身份认证深化 3 反例：吊销证书 → CRL + OCSP 状态源同步写入 → 在线查询 REVOKED
+# → verify-chain --ocsp 拒绝（第三方无需拉取 CRL 即可实时检测吊销）。
+demo-ocsp-revoke:
+	@echo "Identity deep-dive 3 counter-example: revoke -> OCSP online status REVOKED -> chain INVALID"
+	@make clean >/dev/null 2>&1
+	@rm -f store/ocsp-status.json store/crl.json
+	@bash $(S)/agent-run.sh >/tmp/ocsp-r.log 2>&1
+	@echo "--- before revoke (online) ---"
+	@node auth/ocsp.mjs check --cert build/agent-cert.json 2>&1 | grep "chain VALID"
+	@node auth/ca.mjs revoke build/agent-cert.json --reason key-compromise >/dev/null
+	@echo "--- after revoke (online) ---"
+	@node auth/ocsp.mjs status $$(python3 -c "import json; print(json.load(open('build/agent-cert.json'))['payload']['serial'])") || true
+	@node auth/ocsp.mjs check --cert build/agent-cert.json 2>&1 | grep "chain INVALID" && echo "OCSP REVOKED — third party detects revocation online via OCSP (fail-closed)" || echo "UNEXPECTED OCSP GOOD"
+
+# 身份认证深化 3：短命证书过期自动续签——身份公钥不变、吊销窗口 <= TTL，
+# 过期时 agent-auth-bind 自动由中间 CA 重签新 serial，验证链恢复 VALID。
+demo-short-cert:
+	@echo "Identity deep-dive 3: short-lived certificate expires -> auto-renewal by intermediate CA"
+	@make clean >/dev/null 2>&1
+	@rm -f store/ocsp-status.json store/crl.json
+	@LUME_CERT_TTL=2 bash $(S)/agent-run.sh >/tmp/sc.log 2>&1
+	@OLD=$$(python3 -c "import json; print(json.load(open('build/agent-cert.json'))['payload']['serial'])"); echo "  issued short-lived cert (ttl=2s): $$OLD"
+	@sleep 3
+	@LUME_CERT_TTL=300 node auth/agent-auth-bind.mjs >/tmp/sc-renew.log 2>&1
+	@NEW=$$(python3 -c "import json; c=json.load(open('build/agent-cert.json'))['payload']; print(c['serial'])"); echo "  auto-renewed cert (ttl=300s): $$NEW"
+	@python3 -c "import json; a=json.load(open('build/auth-binding.json')); c=a['certificate']['payload']; assert a['cert_short_lived'] and a['cert_valid'] and a['verified'] and c['short_lived'] is True and c['expires_at']-c['issued_at']==300 and c['serial']!='$$OLD', 'renewal should produce a fresh short-lived cert'; print('SHORT-LIVED CERT RENEWED — serial rotated, same identity key, cert_valid=True, AUTH OK')"
+	@node auth/ocsp.mjs check --cert build/agent-cert.json 2>&1 | grep "chain VALID"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

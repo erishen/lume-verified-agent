@@ -117,6 +117,7 @@ agent.chain =
 | 授权深化 2（列级权限 + 行级过滤下推） | `scripts/policy-engine.sh` 扩展（`decide ... <data_range> <data_max_rows> <allowed_cols>`：请求列 ⊆ 角色授权列，未授权列 → `DENY:cols[...] not allowed (sensitive column requested)`）+ `agent-run.sh`（plan.agent 增 `role` / `role_cols`：角色权限矩阵 `PUBLIC_COLS=[PRODUCTS,CATEGORIES]` vs `SENSITIVE_COLS=[PRICES,UNITS]`（仅 analyst 可读），`LUME_AGENT_ROLE=viewer` / `LUME_READ_SENSITIVE=1` 反例）+ `agent-auth-bind.mjs`（capability 用角色授权列派生、请求列 ⊆ role_cols 判定）+ `run-verified.sh`（`read_data` 的 `output.projection` 记录数据层裁剪 rows/cols，未授权行列不进计算）+ `verify-contract.py` AU-3（capability cols == role_cols、projection 下推自洽、policy DENY → capability 不覆盖）；**反例** `demo-column-sensitive`（viewer 请求 PRICES → DENY + 不覆盖 → 执行前拦截）；`make demo-column` / `demo-column-sensitive` | `scripts/` + `auth/` + `contracts/verify-contract.py` | `auth/ca.mjs` 扩展（`keygen-int`（中间 CA 密钥对）+ `issue-ca`（根 CA 签发中间 CA 证书）+ `verify-chain`（根 → 中间 → Agent 多级验证，每级验签 + 过期 + **CRL 检查**）+ `revoke`（吊销证书写 `store/crl.json`）+ `verify-cert` 加 CRL 检查）+ `agent-auth-bind.mjs`（多级链：根 keygen → issue-ca → issue → verify-chain；`evidence.agent.authentication` 增 `trust_chain="ca-root->ca-int->agent"`/`intermediate_certificate`/`ca_root_public_key`）+ `verify-contract.py` AU-2 多级自洽（中间证书由根签发 + is_ca + 中间公钥 == Agent 证书签发者公钥）；**反例** `demo-ca-revoke`（吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）；`make demo-ca-chain` / `demo-ca-revoke` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | 授权深化 3（范围与数据版本绑定） | `scripts/policy-engine.sh` 扩展（`decide ... <auth_data_binding> <current_data_binding>`：授权快照 != 当前数据源 → `DENY:data version drift ...`）+ `scripts/agent-run.sh`（plan 增 `authorized_data_source`（能力绑定快照）与 `data_source`（当前数据源），`LUME_DATA_DRIFT=1` 反例模拟授权后数据更新 v1→v2）+ `auth/agent-auth-bind.mjs`（capability 加 `data-ver=<version>@<sha256[:12]>`，版本漂移 → 不覆盖；binding 增 `data_binding`/`current_data_binding`/`version_drift`）+ `scripts/run-verified.sh`（`output.projection` 携带同一绑定，evidence 记录 `authorized_data_source`）+ `verify-contract.py` AU-4（capability 绑定 == authorized_data_source、projection 绑定一致、漂移 → policy DENY + capability 不覆盖）；**反例** `demo-data-version-drift`（v1→v2 → DENY:data version drift + 不覆盖 → 执行前拦截，须重新授权）；`make demo-data-version` / `demo-data-version-drift` | `scripts/` + `auth/` + `contracts/verify-contract.py` |
 | 身份认证深化 2（多级 CA + 证书吊销） | `auth/ca.mjs` 扩展（`keygen-int`（中间 CA 密钥对）+ `issue-ca`（根 CA 签发中间 CA 证书）+ `verify-chain`（根 → 中间 → Agent 多级验证，每级验签 + 过期 + **CRL 检查**）+ `revoke`（吊销证书写 `store/crl.json`）+ `verify-cert` 加 CRL 检查）+ `agent-auth-bind.mjs`（多级链：根 keygen → issue-ca → issue → verify-chain；`evidence.agent.authentication` 增 `trust_chain="ca-root->ca-int->agent"`/`intermediate_certificate`/`ca_root_public_key`）+ `verify-contract.py` AU-2 多级自洽（中间证书由根签发 + is_ca + 中间公钥 == Agent 证书签发者公钥）；**反例** `demo-ca-revoke`（吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）；`make demo-ca-chain` / `demo-ca-revoke` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
+| 身份认证深化 3（OCSP 在线状态 + 短命证书） | `auth/ocsp.mjs`（HTTP 在线状态服务 `serve` + 客户端 `query` + 自包含 `check`（临时 HTTP 服务，异步 spawn 保证事件循环响应）+ `status`；状态源 `store/ocsp-status.json`）+ `auth/ca.mjs`（`issue --short-lived` 短命标记；`verify-cert`/`verify-chain --ocsp <url>` 在线状态检查，**fail-closed**；`revoke` 同步写 CRL + OCSP 状态源）+ `agent-auth-bind.mjs`（短命证书默认 300s `LUME_CERT_TTL` 可调，过期自动续签新 serial、身份公钥不变；binding 增 `ocsp_url`/`cert_short_lived`/`cert_remaining_secs`）+ `run-verified.sh` 透传 + `verify-contract.py` AU-5；**反例** `demo-ocsp-revoke`（吊销 → OCSP 在线 REVOKED → chain INVALID）；`make demo-ocsp` / `demo-ocsp-revoke` / `demo-short-cert` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
 | 三验收场景 | must-pass（CHAIN INTACT）/ must-reject + counter-example / 篡改检测（源码/摘要/事件） | `programs/` + `verify-chain.sh` |
 | CI | demo workflow：全链 + 签名 + must-reject + 篡改 + 真实 LLM（mock 端点）+ DAG | `.github/workflows/demo.yml` |
@@ -188,8 +189,16 @@ agent.chain =
   证书吊销（`revoke` 写 `store/crl.json`，第三方验证检查 CRL，吊销拒绝）；
   `evidence.agent.authentication` 增 `trust_chain="ca-root->ca-int->agent"`/
   `intermediate_certificate`/`ca_root_public_key`；`make demo-ca-chain` / `demo-ca-revoke`
-  （吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）。待进一步：**在线证书状态
-  协议（OCSP）**、**短命证书**（自动续签）、**CRL 时间戳/签名**、跨 CA 交叉信任。
+  （吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）。待进一步：
+  **CRL 时间戳/签名**、跨 CA 交叉信任。
+- **A12. 身份认证深化 3（OCSP 在线状态 + 短命证书）**：**已实现**（见 §5）——`auth/ocsp.mjs`
+  HTTP 在线证书状态服务（`GOOD`/`REVOKED`/`UNKNOWN`，fail-closed），`ca.mjs revoke` 同步
+  写 CRL + OCSP 状态源，`verify-cert`/`verify-chain --ocsp <url>` 在线检查；短命证书默认
+  300s（`short_lived: true`，`LUME_CERT_TTL` 可调）过期自动续签新 serial（身份公钥不变，
+  吊销窗口 ≤ TTL），evidence 记录 `ocsp_url`/`cert_short_lived`/`cert_remaining_secs`，
+  契约 AU-5 自洽；`make demo-ocsp` / `demo-ocsp-revoke` / `demo-short-cert`
+  （在线 REVOKED → chain INVALID；过期 → 自动续签）。待进一步：**标准 RFC 6960 OCSP
+  签名响应**、**真实 CA/OCSP 服务部署**、**证书透明度 CT log**。
 - **A6. 可信根强化**：**已实现**（见 §5）——append-only 事件日志（哈希链，只追加不覆盖，
   篡改任一条历史 → 断链）+ 外部只读 Evidence 存储（写一次 + chmod 0444，verify 重算
   sha256 + 只读位）+ 可信时间戳（独立进程持 TS 密钥签名，Agent 无法伪造）+ 签名密钥
