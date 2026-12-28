@@ -33,6 +33,8 @@
 #   make demo-short-cert    # Identity deep-dive 3: short-lived cert auto-renewal on expiry
 #   make demo-abac          # Authorization deep-dive 6: dynamic ABAC policy (subject/resource/environment)
 #   make demo-abac-deny     # Authorization deep-dive 6 counter-example: ABAC denies (time window / task / sensitivity)
+#   make demo-col-crypto    # Authorization deep-dive 8: column-level AES-256-GCM encryption + decrypt grant
+#   make demo-col-crypto-deny   # Authorization deep-dive 8 counter-example: unauthorized column stays sealed
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -45,7 +47,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -452,6 +454,29 @@ demo-abac-deny:
 	@make clean >/dev/null 2>&1
 	@LUME_ABAC=1 LUME_ABAC_TASK=unauthorized-task bash $(S)/agent-run.sh >/tmp/abac-d2.log 2>&1 || true
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; ok=str(d['decision']).startswith('DENY:abac') and not d['authorized'] and not rd['verified']; print('ABAC TASK DENIED' if ok else 'UNEXPECTED ALLOW', '- task=%s, capability verified=%s (intercepted before execution)' % (e['abac_context']['environment']['task'], rd['verified']))"
+
+# 授权深化 8（列级加密 + 解密授权）：敏感列 PRICES/UNITS 以 AES-256-GCM 密文列保存
+# （store/col-keys/<COL>.key chmod 600，仅 col-crypto.mjs 密钥守卫读取）；
+# 解密授权从已验证 read_data capability 派生——analyst 可解密两列，viewer 无密钥。
+demo-col-crypto:
+	@echo "Authorization deep-dive 8: column-level AES-256-GCM encryption + capability-derived decrypt grant"
+	@make clean >/dev/null 2>&1
+	@LUME_COL_ENCRYPT=1 bash $(S)/agent-run.sh >/tmp/cc.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); cc=e['column_crypto']; g=json.load(open('build/col-grant.json')); ok=g['allowed_decrypt_cols']==['PRICES','UNITS'] and cc['decrypted_cols']==['PRICES','UNITS'] and cc['sealed_cols']==[]; print('COLUMN CRYPTO OK' if ok else 'COLUMN CRYPTO FAIL', '- grant=%s decrypted=%s' % (g['allowed_decrypt_cols'], cc['decrypted_cols'])); print('  sensitive columns decrypted under verified capability:', cc['columns']['PRICES'])"
+	@echo "--- viewer (no sensitive-column decrypt grant) ---"
+	@make clean >/dev/null 2>&1
+	@LUME_COL_ENCRYPT=1 LUME_AGENT_ROLE=viewer bash $(S)/agent-run.sh >/tmp/cc-v.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); cc=e['column_crypto']; g=json.load(open('build/col-grant.json')); ok=g['allowed_decrypt_cols']==[] and cc['decrypted_cols']==[] and cc['sealed_cols']==['PRICES','UNITS'] and isinstance(cc['columns']['PRICES'], dict); print('VIEWER NO DECRYPT OK' if ok else 'VIEWER NO DECRYPT FAIL', '- grant=%s sealed=%s (PRICES/UNITS remain AES-256-GCM ciphertext)' % (g['allowed_decrypt_cols'], cc['sealed_cols']))"
+
+# 授权深化 8 反例：viewer 请求敏感列 → policy DENY + 解密钥不授予 → 密文不可读
+demo-col-crypto-deny:
+	@echo "Authorization deep-dive 8 counter-example: unauthorized sensitive column stays sealed (no decrypt key)"
+	@make clean >/dev/null 2>&1
+	@LUME_COL_ENCRYPT=1 LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1 bash $(S)/agent-run.sh >/tmp/cc-d.log 2>&1 || true
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; cc=e['column_crypto']; g=json.load(open('build/col-grant.json')); ok='DENY' in d['decision'] and not d['authorized'] and g['allowed_decrypt_cols']==[] and cc['decrypted_cols']==[] and cc['sealed_cols']==['PRICES','UNITS']; print('COLUMN CRYPTO DENIED' if ok else 'UNEXPECTED DECRYPT', '- policy:', d['decision'][:55]); print('  no decrypt grant -> PRICES/UNITS remain ciphertext (defense in depth: policy DENY + key isolation)')"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

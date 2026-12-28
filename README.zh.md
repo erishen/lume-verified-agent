@@ -124,6 +124,18 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
   `LUME_ABAC_TASK=unauthorized-task`（任务上下文不匹配）→ **DENY:abac no matching rule**
   + capability **不覆盖** → **执行前拦截**（无副作用）。
 
+**深化 5（`make demo-col-crypto`）——列级加密 + 解密授权**：上面都是访问控制；
+本深化在**数据层**对敏感列加密，即使绕过策略读到密文也无密钥可读：
+
+- **敏感列密文存储**：`PRICES` / `UNITS` 以 **AES-256-GCM** 密文列保存（每列独立密钥
+  `store/col-keys/<COL>.key`，chmod 600，仅在 `auth/col-crypto.mjs` 密钥守卫进程读取，
+  不进入 agent-run / 执行环境）；`PRODUCTS` / `CATEGORIES` 仍为明文列。
+- **解密授权派生自凭证**：`col-crypto.mjs grant` 从**已验证的 read_data capability**
+  派生列级解密授权——`analyst` 覆盖 `PRICES`/`UNITS` 故可解密，`viewer` 无敏感列授权
+  故两列保持密文；`unwrap` 只解密授权列，evidence 记录 `column_crypto`，契约 AU-7 校验。
+- **反例 `make demo-col-crypto-deny`**：`viewer` 请求敏感列 → policy **DENY** +
+  解密钥不授予 → 列保持 AES-256-GCM 密文（纵深防御：策略拦截 + 密钥隔离）。
+
 ### 人工审批（Human-in-the-loop，绑定 run_id + event_id + input_hash）
 
 `LUME_APPROVAL_REQUIRED=1` 时，`run-verified.sh` 在 `verify → build` 之间插入**真实审批
@@ -487,6 +499,12 @@ make demo-abac
 
 # 授权深化 4 反例：时间窗过期 / 任务上下文不匹配 → ABAC default-deny → 执行前拦截
 make demo-abac-deny
+
+# 授权深化 5：列级加密（AES-256-GCM）+ 凭证派生列级解密授权
+make demo-col-crypto
+
+# 授权深化 5 反例：未授权敏感列保持密文（策略 DENY + 无解密钥）
+make demo-col-crypto-deny
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

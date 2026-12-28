@@ -346,6 +346,8 @@ evidence = {
     "authorized_data_source": (plan or {}).get("authorized_data_source"),  # 授权绑定的数据快照
     "abac_context": (json.load(open(os.path.join(HERE, "build", "abac-context.json")))
                      if os.path.exists(os.path.join(HERE, "build", "abac-context.json")) else None),
+    "column_crypto": (json.load(open(os.path.join(HERE, "build", "col-unwrapped.json")))
+                      if os.path.exists(os.path.join(HERE, "build", "col-unwrapped.json")) else None),
     "events": events,                                 # 事件级 Evidence（演进点②）
     "agents": multi_agents,                            # 多 Agent 协作（演进点②扩展）
     "input": {"args": args},

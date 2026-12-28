@@ -251,6 +251,23 @@ def main(evf):
                 if rd_pt3:
                     chk(rd_pt3[0].get("verified") is False, "auth.abac.deny.cover",
                         "ABAC deny -> capability NOT covering")
+    # AU-7 列级加密 + 解密授权：column_crypto 存在时，decrypted_cols 必须 ⊆ 角色授权列，
+    # 且与 sealed_cols 不交；未授权敏感列保持密文（无解密钥不可读）。
+    cc = e.get("column_crypto")
+    if cc:
+        dec = cc.get("decrypted_cols") or []
+        sealed = cc.get("sealed_cols") or []
+        chk(not (set(dec) & set(sealed)), "auth.crypto.disjoint",
+            "decrypted_cols and sealed_cols are disjoint")
+        rc = (e.get("agent", {}).get("identity") or {}).get("role_cols") or []
+        chk(set(dec).issubset(set(rc)), "auth.crypto.grant",
+            "decrypted_cols subset of role's authorized columns (column-level decrypt grant)")
+        chk(set(dec) | set(sealed) >= {"PRICES", "UNITS"}, "auth.crypto.coverage",
+            "all sensitive columns are either decrypted (granted) or remain sealed")
+        rd_enf4 = [d for d in enf.get("decisions", []) if d.get("tool") == "read_data"]
+        if rd_enf4 and not rd_enf4[0].get("authorized"):
+            chk(set(dec) == set(), "auth.crypto.deny",
+                "policy DENY on read_data -> no sensitive column decrypted")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

@@ -484,6 +484,24 @@ jobs:
           LUME_ABAC=1 LUME_ABAC_TASK=unauthorized-task bash scripts/agent-run.sh >/tmp/abac-d2.log 2>&1 || true
           EV=$(ls -t evidence/*.json | head -1)
           python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; assert str(d['decision']).startswith('DENY:abac') and not d['authorized'] and not rd['verified'], 'ABAC unauthorized task should be DENIED'; print('OK: ABAC unauthorized task context -> DENY:abac + capability not covering (intercepted)')"
+          # ⑱ 授权深化 8（列级加密 + 解密授权）：敏感列 AES-256-GCM 密文，
+          #     仅已验证 capability 覆盖的列解密；viewer 无解密钥 → 密文保持
+          make clean >/dev/null 2>&1 || true
+          LUME_COL_ENCRYPT=1 bash scripts/agent-run.sh >/tmp/cc.log 2>&1 || { echo "::error::column-crypto run failed"; cat /tmp/cc.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::column-crypto contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); cc=e['column_crypto']; g=json.load(open('build/col-grant.json')); assert g['allowed_decrypt_cols']==['PRICES','UNITS'] and cc['decrypted_cols']==['PRICES','UNITS'] and cc['sealed_cols']==[], 'analyst should decrypt granted columns'; print('OK: column-level AES-256-GCM + capability-derived decrypt grant (PRICES/UNITS)')"
+          make clean >/dev/null 2>&1 || true
+          LUME_COL_ENCRYPT=1 LUME_AGENT_ROLE=viewer bash scripts/agent-run.sh >/tmp/cc-v.log 2>&1 || { echo "::error::column-crypto viewer run failed"; cat /tmp/cc-v.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::column-crypto viewer contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); cc=e['column_crypto']; g=json.load(open('build/col-grant.json')); assert g['allowed_decrypt_cols']==[] and cc['decrypted_cols']==[] and cc['sealed_cols']==['PRICES','UNITS'] and isinstance(cc['columns']['PRICES'], dict), 'viewer should not decrypt'; print('OK: viewer has no decrypt grant -> sensitive columns remain sealed ciphertext')"
+          # ⑲ 授权深化 8 反例：viewer 请求敏感列 → policy DENY + 无解密钥（纵深防御）
+          make clean >/dev/null 2>&1 || true
+          LUME_COL_ENCRYPT=1 LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1 bash scripts/agent-run.sh >/tmp/cc-d.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::column-crypto deny contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; cc=e['column_crypto']; assert 'DENY' in d['decision'] and not d['authorized'] and cc['decrypted_cols']==[] and cc['sealed_cols']==['PRICES','UNITS'], 'denied sensitive column should stay sealed'; print('OK: sensitive column request -> policy DENY + no decrypt key (defense in depth)')"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

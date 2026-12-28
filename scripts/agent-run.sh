@@ -23,6 +23,22 @@ fi
 #    含 Agent 身份（identity）与工具调用来源认证元数据
 #    （provider / provider_version / permission / authorized / scope / input）。
 mkdir -p "$HERE/build"
+# 列级加密模式（LUME_COL_ENCRYPT=1）：敏感列 PRICES/UNITS 加密为 AES-256-GCM 密文列，
+# 列密钥只在 col-crypto.mjs 密钥守卫进程读取（store/col-keys，chmod 600）。
+if [ "${LUME_COL_ENCRYPT:-0}" = "1" ]; then
+  python3 - "$HERE/data/sample.lume" "$HERE/build/plain-cols.json" <<'PY'
+import re, json, sys
+s = open(sys.argv[1], encoding="utf-8").read()
+cols = {}
+for m in re.finditer(r'export let (\w+):\s*(string\[\]|float\[\]|int\[\])\s*=\s*\[([^\]]*)\]', s):
+    name, typ, body = m.group(1), m.group(2), m.group(3)
+    vals = [x.strip().strip('"') for x in body.split(",") if x.strip()]
+    cols[name] = [float(v) if typ == "float[]" else (int(v) if typ == "int[]" else v) for v in vals]
+json.dump(cols, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
+  node "$HERE/auth/col-crypto.mjs" keygen >/dev/null
+  node "$HERE/auth/col-crypto.mjs" seal "$HERE/build/plain-cols.json" -o "$HERE/build/sealed/sample.json" >/dev/null
+fi
 python3 - "$HERE/build/agent-plan.json" "$TASK" "$CODEGEN" "$MODEL" <<'PY'
 import json, sys, time, socket, hashlib, os, re
 out, task, prog, model = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -238,6 +254,13 @@ echo "== ③.5 agent identity authentication (credential + capability binding) =
 # LUME_AUTH_TTL 可调凭证有效期（默认 300s）；-1 用于反例（过期）。
 node "$HERE/auth/agent-auth-bind.mjs" --ttl "${LUME_AUTH_TTL:-300}" \
   >/dev/null 2>&1 || { echo "WARN: agent auth binding failed (LUME_AUTH_TTL=${LUME_AUTH_TTL:-300})"; }
+# 列级解密授权：从已验证的 read_data capability 派生列级解密钥授予，
+# 只对授权列解密（未授权敏感列保持 AES-256-GCM 密文），写 build/col-unwrapped.json。
+if [ "${LUME_COL_ENCRYPT:-0}" = "1" ]; then
+  node "$HERE/auth/col-crypto.mjs" grant "$HERE/build/auth-binding.json" -o "$HERE/build/col-grant.json" >/dev/null
+  node "$HERE/auth/col-crypto.mjs" unwrap "$HERE/build/sealed/sample.json" \
+    --grant "$HERE/build/col-grant.json" > "$HERE/build/col-unwrapped.json"
+fi
 
 echo "== ④ run (evidence) =="
 bash "$S/run-verified.sh" "$PROG" || exit 1

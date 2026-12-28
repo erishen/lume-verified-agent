@@ -153,6 +153,23 @@ attribute combinations** (externalized policy `policies/abac.json`, no code chan
   **DENY:abac no matching rule** + capability **not covering** → **intercepted before
   execution** (no side effect).
 
+**Deep-dive 5 (`make demo-col-crypto`) — column-level encryption + decrypt grant**: the
+above are access controls; this deep-dive encrypts sensitive columns **at the data layer**
+so even reading the ciphertext without a key yields nothing:
+
+- **Sealed sensitive columns**: `PRICES` / `UNITS` are stored as **AES-256-GCM** ciphertext
+  columns (one key per column: `store/col-keys/<COL>.key`, chmod 600, read only by the
+  `auth/col-crypto.mjs` key guard, never entering agent-run / the execution environment);
+  `PRODUCTS` / `CATEGORIES` remain plaintext.
+- **Decrypt grant derived from the credential**: `col-crypto.mjs grant` derives the
+  column-level decryption grant from the **verified read_data capability** — `analyst`
+  covers `PRICES`/`UNITS` and can decrypt them, `viewer` has no sensitive-column grant so
+  both remain sealed; `unwrap` decrypts only granted columns, evidence records
+  `column_crypto`, and contract AU-7 checks self-consistency.
+- **Counter-example `make demo-col-crypto-deny`**: `viewer` requesting a sensitive column →
+  policy **DENY** + no decryption key granted → columns remain AES-256-GCM ciphertext
+  (defense in depth: policy interception + key isolation).
+
 ### Human-in-the-loop approval (binds run_id + event_id + input_hash)
 
 With `LUME_APPROVAL_REQUIRED=1`, `run-verified.sh` inserts a **real approval event**
@@ -579,6 +596,12 @@ make demo-abac
 
 # Authorization deep-dive 4 counter-example: stale time window / unauthorized task -> ABAC default-deny
 make demo-abac-deny
+
+# Authorization deep-dive 5: column-level AES-256-GCM encryption + capability-derived decrypt grant
+make demo-col-crypto
+
+# Authorization deep-dive 5 counter-example: unauthorized sensitive column stays sealed
+make demo-col-crypto-deny
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain
