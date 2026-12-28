@@ -2,9 +2,9 @@
 # policy-engine.sh — Policy Decision → Enforcement → Evidence（执行前授权）。
 #   判定一个工具调用是否被策略允许；未授权 → DENY:<reason>，调用方必须拦截（不执行）。
 #   usage:
-#     policy-engine.sh decide <tool> <scope> <policy> [verified_prog] [data_range] [data_max_rows] [allowed_cols]
+#     policy-engine.sh decide <tool> <scope> <policy> [verified_prog] [data_range] [data_max_rows] [allowed_cols] [auth_data_binding] [current_data_binding]
 #       # 输出 ALLOW 或 DENY:<reason>；exit 0（判定，非执行结果）
-#     policy-engine.sh enforce <tool> <scope> <policy> [verified_prog] [data_range] [data_max_rows] [allowed_cols]
+#     policy-engine.sh enforce <tool> <scope> <policy> [verified_prog] [data_range] [data_max_rows] [allowed_cols] [auth_data_binding] [current_data_binding]
 #       # 判定 + 若 DENY 则 exit 1（供 shell 在工具执行前拦截）
 #
 #   策略 <policy> 当前支持 allow-read-analyze：
@@ -22,9 +22,11 @@
 #   由 policy engine 实际判定；DENY 的调用在工具执行前被拦截，不产生副作用。
 #   深化：capability 细粒度到数据行/列——授权决定「能读到哪些行/列」，越界即拒；
 #   深化 2：列级权限——按列敏感度分权（授权列集合 ⊆），请求未授权列即拒。
+#   深化 3：范围与数据版本绑定——capability 绑定签发时的数据快照版本+指纹，
+#           数据源更新后旧授权即失效（DENY:data version drift，须重新授权）。
 set -uo pipefail
 
-usage() { echo "usage: $0 decide|enforce <tool> <scope> <policy> [verified_prog] [data_range] [data_max_rows] [allowed_cols]" >&2; exit 2; }
+usage() { echo "usage: $0 decide|enforce <tool> <scope> <policy> [verified_prog] [data_range] [data_max_rows] [allowed_cols] [auth_data_binding] [current_data_binding]" >&2; exit 2; }
 
 # 解析数据范围（rows[start:end]:cols[c1,c2,...]）→ 校验合法区间 + 请求列 ⊆ 授权列。
 # 输出 "OK <start> <end>" 或 "INVALID <reason>"（stdout 单行）。
@@ -77,13 +79,19 @@ check_data_range() {
 }
 
 decide() {
-  local tool="$1" scope="$2" policy="$3" verified="${4:-}" data_range="${5:-}" max_rows="${6:-}" allowed_cols="${7:-}"
+  local tool="$1" scope="$2" policy="$3" verified="${4:-}" data_range="${5:-}" max_rows="${6:-}" allowed_cols="${7:-}" \
+        auth_binding="${8:-}" current_binding="${9:-}"
   case "$policy" in
     allow-read-analyze)
       case "$tool" in
         read_data)
           case "$scope" in
             data/*|*/data/*)
+              # 深化 3（范围与数据版本绑定）：授权时的数据快照 != 当前数据源 → 旧授权失效，
+              # 即使行/列范围仍合法也必须拒绝（须对新数据快照重新授权/重签凭证）。
+              if [ -n "$auth_binding" ] && [ -n "$current_binding" ] && [ "$auth_binding" != "$current_binding" ]; then
+                echo "DENY:data version drift — authorized '$auth_binding' != current '$current_binding' (stale capability must be re-authorized)"; return 0
+              fi
               # 深化：capability 细粒度到数据行/列——按数据范围实际判定（越界即拒）；
               # 深化 2：列级权限——请求列 ⊆ 授权列（敏感列分权）。
               if [ -n "$data_range" ]; then

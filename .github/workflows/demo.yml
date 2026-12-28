@@ -431,6 +431,19 @@ jobs:
           LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1 bash scripts/agent-run.sh >/tmp/col-ov.log 2>&1 || true
           EV=$(ls -t evidence/*.json | head -1)
           python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; assert 'DENY' in d['decision'] and not d['authorized'] and not rd['verified'], 'sensitive column should be DENIED'; print('OK: sensitive column request -> policy DENY + capability not covering (column-level authorization enforced)')"
+          # ⑪ 授权深化 3（范围与数据版本绑定）：capability 绑定授权快照 data-ver=version@sha256[:12]
+          #     + 数据层投影携带同一绑定 + 契约 AU-4 自洽
+          make clean >/dev/null 2>&1 || true
+          bash scripts/agent-run.sh >/tmp/dv.log 2>&1 || { echo "::error::data-version run failed"; cat /tmp/dv.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::data-version contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; proj=e['agent']['tool_calls'][0]['output']['projection']; assert d['authorized'] and rd['verified'] and a['data_binding']==a['current_data_binding'] and ('data-ver='+a['data_binding']) in rd['capability'] and proj['data_binding']==a['data_binding'], 'data version binding should be valid'; print('OK: capability binds data snapshot (%s), projection carries same binding' % a['data_binding'])"
+          # ⑫ 授权深化 3 反例：数据源更新（v1→v2）→ 旧授权版本漂移 → policy DENY + capability 不覆盖
+          make clean >/dev/null 2>&1 || true
+          LUME_DATA_DRIFT=1 bash scripts/agent-run.sh >/tmp/dv-ov.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::data-version-drift contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; assert 'DENY' in d['decision'] and 'version drift' in d['decision'] and not d['authorized'] and not rd['verified'], 'data version drift should be DENIED'; print('OK: data source updated -> stale capability DENY + not covering (must re-authorize)')"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

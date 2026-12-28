@@ -100,6 +100,18 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
   请求敏感列 → policy **DENY** + capability **不覆盖** → **执行前拦截**——列级授权决定
   「能读到哪些列」，未授权列即拒（最小权限：viewer 只读 PUBLIC_COLS）。
 
+**深化 3（`make demo-data-version`）——范围与数据版本绑定**：行/列范围只对**签发时的
+数据快照**有效，数据源更新后旧授权失效：
+
+- **capability 绑定数据快照**：`read_data` capability 加 `data-ver=<version>@<sha256[:12]>`
+  （如 `read:data/sample.lume:data-ver=v1@1d3b9e8180aa:rows[0:5]:cols[...]`）；plan 记录
+  `authorized_data_source`（授权绑定快照）与 `data_source`（当前执行数据源）。
+- **policy-engine 版本判定**：授权快照指纹 != 当前数据源指纹 → `DENY:data version drift ...`
+  （旧授权失效，须对新快照重新授权/重签凭证）；数据层投影 `output.projection` 携带同一绑定。
+- **反例 `make demo-data-version-drift`**：`LUME_DATA_DRIFT=1` 模拟数据在授权后更新
+  （`v1@1d3b...` → `v2@7346...`）→ policy **DENY:data version drift** + capability
+  **不覆盖** → **执行前拦截**（无副作用）。
+
 ### 人工审批（Human-in-the-loop，绑定 run_id + event_id + input_hash）
 
 `LUME_APPROVAL_REQUIRED=1` 时，`run-verified.sh` 在 `verify → build` 之间插入**真实审批
@@ -435,6 +447,12 @@ make demo-column
 
 # 授权深化 2 反例：请求敏感列（PRICES）→ DENY + capability 不覆盖（执行前拦截）
 make demo-column-sensitive
+
+# 授权深化 3：范围与数据版本绑定（capability 绑定 data-ver=version@sha256[:12]）
+make demo-data-version
+
+# 授权深化 3 反例：数据源更新 → 旧授权版本漂移 → DENY + 不覆盖（须重新授权）
+make demo-data-version-drift
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

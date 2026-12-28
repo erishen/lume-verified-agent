@@ -26,6 +26,8 @@
 #   make demo-ca-revoke     # Deep-dive 2 counter-example: revoke certificate -> verifiers reject (CRL)
 #   make demo-column        # Deep-dive 3: column-level authorization (role-based sensitive columns) + row push-down
 #   make demo-column-sensitive  # Deep-dive 3 counter-example: request sensitive column -> DENY + not covering
+#   make demo-data-version      # Deep-dive 4: capability binds data snapshot version@sha256[:12]
+#   make demo-data-version-drift    # Deep-dive 4 counter-example: data source updated -> stale capability DENY
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -38,7 +40,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -291,6 +293,23 @@ demo-column-sensitive:
 	@make clean >/dev/null 2>&1
 	@LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1 bash $(S)/agent-run.sh >/tmp/col-ov.log 2>&1 || true
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; denied='DENY' in d['decision'] and not d['authorized']; cap_fail=not rd['verified']; print('SENSITIVE DENIED' if (denied and cap_fail) else 'UNEXPECTED ALLOW', '- policy:', d['decision'][:70]); print('  capability:', rd['capability'][:55], 'verified=%s (sensitive column not granted -> not covering)' % rd['verified']); print('  -> read_data intercepted before execution (no side effect): column-level authorization enforced')"
+
+# 授权深化 3（范围与数据版本绑定）：capability 绑定签发时的数据快照 version@sha256[:12]
+# （data-ver=...）；数据层投影携带同一绑定；授权快照 == 当前数据源 → ALLOW + 契约 AU-4 过。
+demo-data-version:
+	@echo "Authorization deep-dive 3: capability binds data snapshot version@sha256[:12] (scope + data version binding)"
+	@make clean >/dev/null 2>&1
+	@bash $(S)/agent-run.sh >/tmp/dv.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; proj=e['agent']['tool_calls'][0]['output']['projection']; ok=d['authorized'] and rd['verified'] and a['data_binding']==a['current_data_binding'] and ('data-ver='+a['data_binding']) in rd['capability'] and proj.get('data_binding')==a['data_binding']; print('DATA VERSION BINDING OK' if ok else 'DATA VERSION BINDING FAIL', '- binding=%s' % a['data_binding']); print('  capability:', rd['capability']); print('  projection carries the same data-version binding (rows/cols pruned to authorized snapshot)')"
+
+# 授权深化 3 反例：数据源更新（v1 → v2）→ 旧 capability 绑定不匹配 → policy DENY
+# + capability 不覆盖 → 执行前拦截（须对新数据快照重新授权/重签凭证）。
+demo-data-version-drift:
+	@echo "Authorization deep-dive 3 counter-example: data source updated -> stale capability DENY + not covering -> intercepted"
+	@make clean >/dev/null 2>&1
+	@LUME_DATA_DRIFT=1 bash $(S)/agent-run.sh >/tmp/dv-ov.log 2>&1 || true
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; denied='DENY' in d['decision'] and 'version drift' in d['decision'] and not d['authorized']; cap_fail=not rd['verified']; print('DATA VERSION DRIFT DENIED' if (denied and cap_fail) else 'UNEXPECTED ALLOW', '- authorized=%s current=%s' % (a['data_binding'], a['current_data_binding'])); print('  policy:', d['decision'][:85]); print('  capability:', rd['capability'][:60], 'verified=%s (stale binding -> must re-authorize)' % rd['verified']); print('  -> read_data intercepted before execution (no side effect): scope bound to data version')"
 
 # 可信根强化（评审技术问题 #2）：append-only 事件日志 + 外部只读 Evidence 存储 + 可信时间戳。
 # LUME_TRUSTROOT=1 → 事件追加写（哈希链，不覆盖）+ evidence 写只读存储（写一次 + chmod 0444）；

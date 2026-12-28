@@ -49,6 +49,14 @@ const role = (plan.agent || {}).role || "analyst";
 const ROLE_COLS = { analyst: ["PRODUCTS", "CATEGORIES", "PRICES", "UNITS"],
                     viewer: ["PRODUCTS", "CATEGORIES"] };
 const role_cols = (plan.agent || {}).role_cols || ROLE_COLS[role] || ROLE_COLS.analyst;
+// 深化 3（范围与数据版本绑定）：capability 绑定授权时的数据快照 version@sha256[:12]
+// （data-ver=...）——数据源更新后旧凭证的绑定不再匹配当前数据源 → 失效，须重新授权。
+const snap = ds => `${ds.version || "v1"}@${String(ds.sha256 || "").slice(0, 12)}`;
+const auth_ds = plan.authorized_data_source || plan.data_source || {};
+const current_ds = plan.data_source || {};
+const auth_binding = snap(auth_ds), current_binding = snap(current_ds);
+const versionDrift = Boolean(plan.authorized_data_source) && auth_binding !== current_binding;
+
 const caps = (plan.tool_calls || []).map(tc => {
   const base = `${tc.permission}:${tc.scope}`;
   if (tc.name === "read_data") {
@@ -56,7 +64,7 @@ const caps = (plan.tool_calls || []).map(tc => {
     const _rows = _in.rows || [];
     const r = (_rows.length === 2) ? `rows[${_rows[0]}:${_rows[1]}]` : "";
     const c = (role_cols.length) ? `cols[${role_cols.join(",")}]` : "";
-    const detail = [r, c].filter(Boolean).join(":");
+    const detail = [`data-ver=${auth_binding}`, r, c].filter(Boolean).join(":");
     return detail ? `${base}:${detail}` : base;
   }
   return base;
@@ -129,7 +137,7 @@ const per_tool = (plan.tool_calls || []).map(tc => {
     const _rows = _in.rows || [], _cols = _in.cols || [];
     const r = (_rows.length === 2) ? `rows[${_rows[0]}:${_rows[1]}]` : "";
     const c = (role_cols.length) ? `cols[${role_cols.join(",")}]` : "";
-    scopeDetail = [r, c].filter(Boolean).join(":") || null;
+    scopeDetail = [`data-ver=${auth_binding}`, r, c].filter(Boolean).join(":") || null;
     if (scopeDetail) cap = `${base}:${scopeDetail}`;
     if (_rows.length === 2 && _rows[1] > data_rows) rangeOverscope = true;
     // 深化 2（列级权限）：请求列必须 ⊆ 角色授权列——请求未授权列（如 viewer 请求
@@ -138,7 +146,10 @@ const per_tool = (plan.tool_calls || []).map(tc => {
       for (const rc of _cols) if (!role_cols.includes(rc)) { colOverscope = true; break; }
     }
   }
-  const covered = payload.capabilities.includes(cap) && !rangeOverscope && !colOverscope;
+  // 深化 3（范围与数据版本绑定）：授权绑定的数据快照 != 当前数据源 → 旧凭证失效
+  // （versionDrift → capability 不覆盖，须对新快照重新授权/重签凭证）。
+  const covered = payload.capabilities.includes(cap) && !rangeOverscope && !colOverscope &&
+                  !(tc.name === "read_data" && versionDrift);
   return { seq: tc.seq, name: tc.name, capability: cap, scope_detail: scopeDetail,
            verified: certOk && sigOk && notExpired && covered };
 });
@@ -156,6 +167,9 @@ const binding = {
   intermediate_certificate: intCertificate,
   ca_root_public_key: caRootPub,
   cert_valid: certOk, cert_reason: certReason,
+  // 数据版本绑定：授权快照指纹 vs 当前执行数据源指纹（不一致 → 旧授权失效）
+  data_binding: auth_binding, current_data_binding: current_binding,
+  version_drift: versionDrift,
   verified_at: new Date().toISOString(),
 };
 mkdirSync(dirname(outFile), { recursive: true });

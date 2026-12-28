@@ -44,6 +44,15 @@ else:
     data_source = {"path": "data/sample.lume", "version": "v1",
                    "sha256": sha_file(os.path.join(os.path.dirname(os.path.dirname(prog)), "data", "sample.lume")),
                    "rows": _rows}
+# 深化 3（范围与数据版本绑定）：capability 绑定签发时的数据快照（authorized_data_source）。
+# 正常 == 当前 data_source；LUME_DATA_DRIFT=1 反例模拟「授权后数据源被更新为 v2」——
+# 旧快照（v1/旧 sha256）与当前快照（v2/新 sha256）不一致 → 旧授权失效，须重新授权。
+def snap(ds):
+    return "%s@%s" % (ds.get("version", "v1"), str(ds.get("sha256", ""))[:12])
+authorized_data_source = dict(data_source)
+if os.environ.get("LUME_DATA_DRIFT") == "1":
+    data_source = dict(data_source, version="v2",
+                       sha256=hashlib.sha256(("drift:" + snap(authorized_data_source)).encode()).hexdigest())
 ds_path = data_source.get("path", "data/sample.lume")
 # 数据列（平行数组名）与请求读取范围（capability 细粒度到数据行/列）
 data_cols = ["PRODUCTS", "CATEGORIES", "PRICES", "UNITS"]
@@ -99,6 +108,7 @@ plan = {
          "input": {"runtime": "lume-core-interp", "program": rel}, "status": "pending"},
     ],
     "data_source": data_source,
+    "authorized_data_source": authorized_data_source,   # capability 绑定的数据快照（版本+指纹）
     "generated_at": int(time.time()),
 }
 for tc in plan["tool_calls"]:
@@ -154,14 +164,23 @@ for tc in plan["tool_calls"]:
     # 深化 2（列级权限）：角色授权列集合（plan.agent.role_cols）传给 policy-engine，
     # 判定「请求列 ⊆ 授权列」——请求未授权列（如 viewer 请求敏感列 PRICES）→ DENY。
     allowed_cols = ",".join(plan.get("agent", {}).get("role_cols", []))
+    # 深化 3（范围与数据版本绑定）：授权绑定的数据快照（authorized_data_source）与
+    # 当前执行时数据源（data_source）的 version@sha256[:12] 指纹传给 policy-engine；
+    # 不一致（数据源更新）→ DENY:data version drift（旧授权失效，须重新授权）。
+    def _snap(ds):
+        return "%s@%s" % (ds.get("version", "v1"), str(ds.get("sha256", ""))[:12])
+    auth_binding = _snap(plan.get("authorized_data_source") or plan.get("data_source", {}))
+    current_binding = _snap(plan.get("data_source", {}))
     r = subprocess.run(["bash", os.path.join(S, "policy-engine.sh"), "decide",
-                        tool, decide_scope, policy, prog_norm, data_range, data_max_rows, allowed_cols],
+                        tool, decide_scope, policy, prog_norm, data_range, data_max_rows, allowed_cols,
+                        auth_binding, current_binding],
                        capture_output=True, text=True)
     decision = r.stdout.strip()
     allowed = (decision == "ALLOW")
     decisions.append({"seq": tc["seq"], "tool": tool, "scope": scope,
                       "decision": decision, "authorized": allowed,
-                      "data_range": data_range or None, "allowed_cols": allowed_cols or None})
+                      "data_range": data_range or None, "allowed_cols": allowed_cols or None,
+                      "data_binding": auth_binding, "current_binding": current_binding})
     tc["authorized"] = allowed
     if not allowed:
         tc["denial"] = {"reason": decision.split(":", 1)[1] if ":" in decision else decision,

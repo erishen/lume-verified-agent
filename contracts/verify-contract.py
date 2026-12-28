@@ -192,6 +192,32 @@ def main(evf):
     if rd_enf and rd_pt and "DENY" in str(rd_enf[0].get("decision", "")):
         chk(rd_pt[0].get("verified") is False, "auth.col.deny",
             "policy DENY on read_data -> capability NOT covering (column/range not granted)")
+    # AU-4 范围与数据版本绑定：capability 的 data-ver=<version>@<sha12> 与
+    # authorized_data_source 一致；projection.data_binding 一致；
+    # 若授权快照 != 当前数据源（版本漂移）→ policy DENY + capability 不覆盖。
+    auth_ds = e.get("authorized_data_source")
+    cur_ds = e.get("data_source") or {}
+    if auth_ds:
+        def _snap(ds):
+            return "%s@%s" % (ds.get("version", "v1"), str(ds.get("sha256", ""))[:12])
+        a_snap = _snap(auth_ds)
+        c_snap = _snap(cur_ds)
+        rd_pt2 = [t for t in ((auth or {}).get("per_tool") or []) if t.get("name") == "read_data"]
+        if rd_pt2:
+            chk("data-ver=" + a_snap in rd_pt2[0].get("capability", ""),
+                "auth.ver.bind", "capability binds authorized data snapshot (data-ver=version@sha256[:12])")
+        rd_tc2 = [tc for tc in (agent_obj.get("tool_calls") or []) if tc.get("name") == "read_data"]
+        if rd_tc2:
+            _p = (rd_tc2[0].get("output") or {}).get("projection") or {}
+            chk(_p.get("data_binding") == a_snap, "auth.ver.proj",
+                "data-layer projection carries the authorized data version binding")
+        if a_snap != c_snap:
+            rd_enf2 = [d for d in enf.get("decisions", []) if d.get("tool") == "read_data"]
+            chk(bool(rd_enf2) and "DENY" in str(rd_enf2[0].get("decision", "")) and "version drift" in str(rd_enf2[0].get("decision", "")),
+                "auth.ver.drift", "data version drift -> policy DENY (stale capability rejected)")
+            if rd_pt2:
+                chk(rd_pt2[0].get("verified") is False, "auth.ver.drift.cover",
+                    "data version drift -> capability NOT covering (must re-authorize)")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

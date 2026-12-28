@@ -121,6 +121,22 @@ sensitivity** (role-based) and **pushes the authorized range down to the data la
   + capability **not covering** → **intercepted before execution** — column-level authorization
   decides "which columns can be read" (least privilege: `viewer` reads PUBLIC_COLS only).
 
+**Deep-dive 3 (`make demo-data-version`) — scope bound to data version**: the row/column
+range is authorized only for the **data snapshot at signing time**; an updated data source
+invalidates the old authorization:
+
+- **Capability binds the data snapshot**: `read_data` capability includes
+  `data-ver=<version>@<sha256[:12]>` (e.g.
+  `read:data/sample.lume:data-ver=v1@1d3b9e8180aa:rows[0:5]:cols[...]`); the plan records
+  `authorized_data_source` (binding snapshot) and `data_source` (current execution snapshot).
+- **policy-engine version decision**: authorized snapshot != current data source →
+  `DENY:data version drift ...` (stale authorization must be re-issued against the new
+  snapshot); `output.projection` carries the same version binding.
+- **Counter-example `make demo-data-version-drift`**: `LUME_DATA_DRIFT=1` simulates a data
+  update after authorization (`v1@1d3b...` → `v2@7346...`) → policy
+  **DENY:data version drift** + capability **not covering** → **intercepted before execution**
+  (no side effect).
+
 ### Human-in-the-loop approval (binds run_id + event_id + input_hash)
 
 With `LUME_APPROVAL_REQUIRED=1`, `run-verified.sh` inserts a **real approval event**
@@ -517,6 +533,12 @@ make demo-column
 
 # Authorization deep-dive 2 counter-example: request sensitive column (PRICES) -> DENY + not covering (intercepted)
 make demo-column-sensitive
+
+# Authorization deep-dive 3: scope bound to data version (capability binds data-ver=version@sha256[:12])
+make demo-data-version
+
+# Authorization deep-dive 3 counter-example: data source updated -> stale capability DENY + not covering
+make demo-data-version-drift
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

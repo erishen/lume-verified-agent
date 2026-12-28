@@ -115,6 +115,10 @@ if os.path.exists(auth_f):
             "ca_public_key": b.get("ca_public_key"),
             "intermediate_certificate": b.get("intermediate_certificate"),
             "ca_root_public_key": b.get("ca_root_public_key"),
+            # 范围与数据版本绑定：授权快照 vs 当前数据源（不一致 → 旧授权失效）
+            "data_binding": b.get("data_binding"),
+            "current_data_binding": b.get("current_data_binding"),
+            "version_drift": b.get("version_drift"),
         }
     except Exception:
         agent_auth = None
@@ -135,7 +139,9 @@ for tc in tool_calls:
         # 深化 2（行级过滤下推）：数据层按授权范围**实际裁剪**——只把授权行/列
         # 传给下游计算（未授权行/列不进入计算）。投影 = rows 切片 + cols 投影。
         _inp = tc.get("input", {})
+        _auth_ds = (plan or {}).get("authorized_data_source") or ds_plan
         _proj = {"rows": _inp.get("rows", []), "cols": _inp.get("cols", []),
+                 "data_binding": "%s@%s" % (_auth_ds.get("version", "v1"), str(_auth_ds.get("sha256", ""))[:12]),
                  "pushed_down": True,
                  "note": "data-layer projection: only authorized rows/cols enter computation"}
         tc["output"] = {"source": ds_path, "sha256": tc["output_sha256"], "projection": _proj}
@@ -329,7 +335,8 @@ evidence = {
         "authentication": agent_auth,
     },
     "enforcement": enf,                                # Policy Decision → Enforcement 结果
-    "data_source": (plan or {}).get("data_source", {}),  # 外部数据源版本指纹
+    "data_source": (plan or {}).get("data_source", {}),  # 当前数据源版本指纹
+    "authorized_data_source": (plan or {}).get("authorized_data_source"),  # 授权绑定的数据快照
     "events": events,                                 # 事件级 Evidence（演进点②）
     "agents": multi_agents,                            # 多 Agent 协作（演进点②扩展）
     "input": {"args": args},
