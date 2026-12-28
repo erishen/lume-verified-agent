@@ -5,6 +5,8 @@
 # build artifacts
 build/
 evidence/
+# Rust build artifacts (contain absolute build-machine paths in .d/.rlib/DWARF)
+target/
 # 数据摄取产物（ingest-data.mjs 可再生；raw/ 源数据入库）
 data/generated/
 data/versions/
