@@ -123,6 +123,9 @@ if os.path.exists(auth_f):
             "data_binding": b.get("data_binding"),
             "current_data_binding": b.get("current_data_binding"),
             "version_drift": b.get("version_drift"),
+            # 动态属性策略（ABAC）：命中的规则 / 决策
+            "abac_rule": b.get("abac_rule"),
+            "abac_decision": b.get("abac_decision"),
         }
     except Exception:
         agent_auth = None
@@ -341,6 +344,8 @@ evidence = {
     "enforcement": enf,                                # Policy Decision → Enforcement 结果
     "data_source": (plan or {}).get("data_source", {}),  # 当前数据源版本指纹
     "authorized_data_source": (plan or {}).get("authorized_data_source"),  # 授权绑定的数据快照
+    "abac_context": (json.load(open(os.path.join(HERE, "build", "abac-context.json")))
+                     if os.path.exists(os.path.join(HERE, "build", "abac-context.json")) else None),
     "events": events,                                 # 事件级 Evidence（演进点②）
     "agents": multi_agents,                            # 多 Agent 协作（演进点②扩展）
     "input": {"args": args},

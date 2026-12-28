@@ -228,6 +228,29 @@ def main(evf):
         if auth.get("ocsp_url"):
             chk(str(auth.get("ocsp_url")).startswith("http"),
                 "auth.ocsp.url", "OCSP online responder URL bound in evidence")
+    # AU-6 动态属性策略 ABAC：evidence 含 abac_context 时，abac_rule / abac_decision
+    # 与 enforcement 判定一致；ABAC DENY → 执行前拦截 + capability 不覆盖。
+    abac_ctx = e.get("abac_context")
+    if abac_ctx:
+        rd_enf3 = [d for d in enf.get("decisions", []) if d.get("tool") == "read_data"]
+        if rd_enf3:
+            e_abac = rd_enf3[0].get("abac_decision") or ""
+            rule = rd_enf3[0].get("abac_rule")
+            rd_pt3 = [t for t in ((auth or {}).get("per_tool") or []) if t.get("name") == "read_data"]
+            chk(bool(e_abac), "auth.abac.decision", "ABAC attribute decision recorded")
+            if e_abac.startswith("ALLOW:"):
+                chk(bool(rule) and rd_enf3[0].get("authorized") is True,
+                    "auth.abac.allow", "ABAC allow rule bound and enforcement authorized")
+                if rd_pt3:
+                    chk((auth or {}).get("abac_rule") == rule, "auth.abac.bind",
+                        "authentication.abac_rule matches enforcement ABAC rule")
+            else:
+                chk(str(rd_enf3[0].get("decision", "")).startswith("DENY:abac") and
+                    rd_enf3[0].get("authorized") is False,
+                    "auth.abac.deny", "ABAC deny -> policy DENY (intercepted before execution)")
+                if rd_pt3:
+                    chk(rd_pt3[0].get("verified") is False, "auth.abac.deny.cover",
+                        "ABAC deny -> capability NOT covering")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

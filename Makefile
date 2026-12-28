@@ -31,6 +31,8 @@
 #   make demo-ocsp      # Identity deep-dive 3: OCSP online status over HTTP + short-lived cert (good)
 #   make demo-ocsp-revoke   # Identity deep-dive 3 counter-example: revoke -> OCSP REVOKED (online)
 #   make demo-short-cert    # Identity deep-dive 3: short-lived cert auto-renewal on expiry
+#   make demo-abac          # Authorization deep-dive 6: dynamic ABAC policy (subject/resource/environment)
+#   make demo-abac-deny     # Authorization deep-dive 6 counter-example: ABAC denies (time window / task / sensitivity)
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -43,7 +45,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -423,6 +425,33 @@ demo-short-cert:
 	@NEW=$$(python3 -c "import json; c=json.load(open('build/agent-cert.json'))['payload']; print(c['serial'])"); echo "  auto-renewed cert (ttl=300s): $$NEW"
 	@python3 -c "import json; a=json.load(open('build/auth-binding.json')); c=a['certificate']['payload']; assert a['cert_short_lived'] and a['cert_valid'] and a['verified'] and c['short_lived'] is True and c['expires_at']-c['issued_at']==300 and c['serial']!='$$OLD', 'renewal should produce a fresh short-lived cert'; print('SHORT-LIVED CERT RENEWED — serial rotated, same identity key, cert_valid=True, AUTH OK')"
 	@node auth/ocsp.mjs check --cert build/agent-cert.json 2>&1 | grep "chain VALID"
+
+# 授权深化 6（动态策略 ABAC）：从静态角色矩阵升级为属性策略（policies/abac.json）——
+# subject(role/agent_id) + resource(列敏感度/数据版本) + environment(时间窗/任务上下文)
+# 实时组合判定；deny-overrides + default-deny；契约 AU-6 校验决策绑定自洽。
+demo-abac:
+	@echo "Authorization deep-dive 6: dynamic ABAC policy (subject + resource + environment attributes)"
+	@make clean >/dev/null 2>&1
+	@rm -f store/ocsp-status.json store/crl.json
+	@LUME_ABAC=1 bash $(S)/agent-run.sh >/tmp/abac.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; ok=d['authorized'] and d['abac_rule']=='analyst-data-analysis' and a.get('abac_rule')==d['abac_rule'] and a['verified']; print('ABAC OK' if ok else 'ABAC FAIL', '- rule=%s, context=%s / %s / %s' % (d['abac_rule'], e['abac_context']['subject']['role'], e['abac_context']['resource']['sensitivity'], e['abac_context']['environment']['task']))"
+	@echo "--- viewer role (PUBLIC sensitivity only) ---"
+	@make clean >/dev/null 2>&1
+	@LUME_ABAC=1 LUME_AGENT_ROLE=viewer bash $(S)/agent-run.sh >/tmp/abac-v.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; ok=d['authorized'] and d['abac_rule']=='viewer-public-only' and e['abac_context']['resource']['sensitivity']==['PUBLIC']; print('ABAC VIEWER OK' if ok else 'ABAC VIEWER FAIL', '- rule=%s (least privilege via dynamic attributes)' % d['abac_rule'])"
+
+# 授权深化 6 反例：环境时间窗过期 / 任务上下文不匹配 → ABAC default-deny
+# → policy DENY:abac + capability 不覆盖 → 执行前拦截（无副作用）。
+demo-abac-deny:
+	@echo "Authorization deep-dive 6 counter-example: ABAC denies on stale time window / unauthorized task"
+	@make clean >/dev/null 2>&1
+	@LUME_ABAC=1 LUME_ABAC_TIME=1600000000 bash $(S)/agent-run.sh >/tmp/abac-d1.log 2>&1 || true
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; ok=str(d['decision']).startswith('DENY:abac') and not d['authorized'] and not rd['verified']; print('ABAC TIME WINDOW DENIED' if ok else 'UNEXPECTED ALLOW', '- now=%s, decision=%s' % (e['abac_context']['environment']['now'], d['decision'][:70]))"
+	@echo "--- unauthorized task context ---"
+	@make clean >/dev/null 2>&1
+	@LUME_ABAC=1 LUME_ABAC_TASK=unauthorized-task bash $(S)/agent-run.sh >/tmp/abac-d2.log 2>&1 || true
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; ok=str(d['decision']).startswith('DENY:abac') and not d['authorized'] and not rd['verified']; print('ABAC TASK DENIED' if ok else 'UNEXPECTED ALLOW', '- task=%s, capability verified=%s (intercepted before execution)' % (e['abac_context']['environment']['task'], rd['verified']))"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

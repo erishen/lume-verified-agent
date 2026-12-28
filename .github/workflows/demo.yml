@@ -468,6 +468,22 @@ jobs:
           sleep 3
           LUME_CERT_TTL=300 node auth/agent-auth-bind.mjs >/tmp/sc-renew.log 2>&1 || { echo "::error::short-cert renewal failed"; cat /tmp/sc-renew.log; exit 1; }
           python3 -c "import json; a=json.load(open('build/auth-binding.json')); c=a['certificate']['payload']; assert a['cert_short_lived'] and a['cert_valid'] and c['serial']!='$OLD' and c['expires_at']-c['issued_at']==300, 'renewal should rotate serial'; print('OK: short-lived cert auto-renewed on expiry (serial rotated, same identity key)')"
+          # ⑯ 授权深化 6（动态策略 ABAC）：subject+resource+environment 属性组合决策
+          make clean >/dev/null 2>&1 || true
+          rm -f store/ocsp-status.json store/crl.json
+          LUME_ABAC=1 bash scripts/agent-run.sh >/tmp/abac.log 2>&1 || { echo "::error::abac run failed"; cat /tmp/abac.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::abac contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; assert d['authorized'] and d['abac_rule']=='analyst-data-analysis' and a.get('abac_rule')==d['abac_rule'] and a['verified'], 'ABAC allow should be bound'; print('OK: dynamic ABAC policy (rule=%s, subject=%s, sensitivity=%s, task=%s)' % (d['abac_rule'], e['abac_context']['subject']['role'], e['abac_context']['resource']['sensitivity'], e['abac_context']['environment']['task']))"
+          # ⑰ ABAC 反例：环境时间窗过期 / 任务上下文不匹配 → default-deny → 执行前拦截
+          make clean >/dev/null 2>&1 || true
+          LUME_ABAC=1 LUME_ABAC_TIME=1600000000 bash scripts/agent-run.sh >/tmp/abac-d1.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; assert str(d['decision']).startswith('DENY:abac') and not d['authorized'] and not rd['verified'], 'ABAC stale window should be DENIED'; print('OK: ABAC stale time window -> DENY:abac + capability not covering (intercepted)')"
+          make clean >/dev/null 2>&1 || true
+          LUME_ABAC=1 LUME_ABAC_TASK=unauthorized-task bash scripts/agent-run.sh >/tmp/abac-d2.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; assert str(d['decision']).startswith('DENY:abac') and not d['authorized'] and not rd['verified'], 'ABAC unauthorized task should be DENIED'; print('OK: ABAC unauthorized task context -> DENY:abac + capability not covering (intercepted)')"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

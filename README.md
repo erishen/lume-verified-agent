@@ -137,6 +137,22 @@ invalidates the old authorization:
   **DENY:data version drift** + capability **not covering** → **intercepted before execution**
   (no side effect).
 
+**Deep-dive 4 (`make demo-abac`) — dynamic Attribute-Based Access Control (ABAC)**: the
+above still uses static role/scope rules; this deep-dive moves authorization to **runtime
+attribute combinations** (externalized policy `policies/abac.json`, no code changes needed):
+
+- **Three attribute classes**: `subject` (role / agent_id) + `resource` (column sensitivity
+  `PUBLIC`/`SENSITIVE` / data version / rows) + `environment` (time window `now` / task
+  context `task`).
+- **Policy decision**: `auth/abac.mjs` evaluates `policies/abac.json` (**deny-overrides +
+  default-deny**) and merges with the static policy — execution proceeds only if both
+  ALLOW; evidence records `abac_context` / `abac_rule` / `abac_decision`, and contract AU-6
+  verifies the binding.
+- **Counter-example `make demo-abac-deny`**: `LUME_ABAC_TIME=1600000000` (expired time
+  window) or `LUME_ABAC_TASK=unauthorized-task` (unauthorized task context) →
+  **DENY:abac no matching rule** + capability **not covering** → **intercepted before
+  execution** (no side effect).
+
 ### Human-in-the-loop approval (binds run_id + event_id + input_hash)
 
 With `LUME_APPROVAL_REQUIRED=1`, `run-verified.sh` inserts a **real approval event**
@@ -557,6 +573,12 @@ make demo-data-version
 
 # Authorization deep-dive 3 counter-example: data source updated -> stale capability DENY + not covering
 make demo-data-version-drift
+
+# Authorization deep-dive 4: dynamic ABAC policy (subject + resource + environment attributes)
+make demo-abac
+
+# Authorization deep-dive 4 counter-example: stale time window / unauthorized task -> ABAC default-deny
+make demo-abac-deny
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

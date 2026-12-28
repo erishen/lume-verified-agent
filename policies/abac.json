@@ -1,0 +1,28 @@
+{
+  "schema": "lume-abac-policy/1",
+  "version": "1",
+  "note": "Attribute-Based Access Control: subject (role/agent_id) + resource (column sensitivity/data version) + environment (time window/task). Default deny; deny overrides allow.",
+  "columns": {
+    "PRODUCTS": "PUBLIC",
+    "CATEGORIES": "PUBLIC",
+    "PRICES": "SENSITIVE",
+    "UNITS": "SENSITIVE"
+  },
+  "rules": [
+    {
+      "id": "analyst-data-analysis",
+      "effect": "allow",
+      "subject": { "role": ["analyst"], "agent_id": ["lume-agent-001"] },
+      "resource": { "sensitivity": ["PUBLIC", "SENSITIVE"], "data_version": ["v1"] },
+      "environment": { "task": ["data-analysis"], "window": [1700000000, 1900000000] }
+    },
+    {
+      "id": "viewer-public-only",
+      "effect": "allow",
+      "subject": { "role": ["viewer"], "agent_id": ["lume-agent-001"] },
+      "resource": { "sensitivity": ["PUBLIC"], "data_version": ["v1"] },
+      "environment": { "task": ["data-analysis"], "window": [1700000000, 1900000000] }
+    }
+  ],
+  "default_effect": "deny"
+}

@@ -112,6 +112,18 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
   （`v1@1d3b...` → `v2@7346...`）→ policy **DENY:data version drift** + capability
   **不覆盖** → **执行前拦截**（无副作用）。
 
+**深化 4（`make demo-abac`）——动态属性策略（ABAC）**：上面仍是静态角色/范围规则；
+本深化把授权转为**运行时属性组合决策**（策略外置 `policies/abac.json`，无需改代码）：
+
+- **三类属性**：`subject`（role / agent_id）+ `resource`（列敏感度 `PUBLIC`/`SENSITIVE` /
+  数据版本 / 行数）+ `environment`（时间窗 `now` / 任务上下文 `task`）。
+- **策略决策**：`auth/abac.mjs` 按 `policies/abac.json` 规则判定（**deny-overrides +
+  default-deny**），与静态 policy 合并——两者都 ALLOW 才允许执行；evidence 记录
+  `abac_context` / `abac_rule` / `abac_decision`，契约 AU-6 校验绑定自洽。
+- **反例 `make demo-abac-deny`**：`LUME_ABAC_TIME=1600000000`（环境时间窗过期）或
+  `LUME_ABAC_TASK=unauthorized-task`（任务上下文不匹配）→ **DENY:abac no matching rule**
+  + capability **不覆盖** → **执行前拦截**（无副作用）。
+
 ### 人工审批（Human-in-the-loop，绑定 run_id + event_id + input_hash）
 
 `LUME_APPROVAL_REQUIRED=1` 时，`run-verified.sh` 在 `verify → build` 之间插入**真实审批
@@ -469,6 +481,12 @@ make demo-data-version
 
 # 授权深化 3 反例：数据源更新 → 旧授权版本漂移 → DENY + 不覆盖（须重新授权）
 make demo-data-version-drift
+
+# 授权深化 4：动态属性策略 ABAC（subject + resource + environment 实时组合判定）
+make demo-abac
+
+# 授权深化 4 反例：时间窗过期 / 任务上下文不匹配 → ABAC default-deny → 执行前拦截
+make demo-abac-deny
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

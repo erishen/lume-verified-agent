@@ -58,6 +58,14 @@ const auth_ds = plan.authorized_data_source || plan.data_source || {};
 const current_ds = plan.data_source || {};
 const auth_binding = snap(auth_ds), current_binding = snap(current_ds);
 const versionDrift = Boolean(plan.authorized_data_source) && auth_binding !== current_binding;
+// 深化 6（动态策略 ABAC）：enforcement 已记录 abac_decision；ABAC DENY → 凭证不覆盖该工具
+const enfFile = join(dirname(outFile), "enforcement.json");
+const abacDecision = existsSync(enfFile)
+  ? ((JSON.parse(readFileSync(enfFile, "utf8")).decisions || []).find(d => d.tool === "read_data") || {}).abac_decision
+  : null;
+const abacDenied = typeof abacDecision === "string" && abacDecision.startsWith("DENY");
+const abacRule = typeof abacDecision === "string" && abacDecision.startsWith("ALLOW:")
+  ? abacDecision.slice("ALLOW:".length) : null;
 
 const caps = (plan.tool_calls || []).map(tc => {
   const base = `${tc.permission}:${tc.scope}`;
@@ -159,7 +167,8 @@ const per_tool = (plan.tool_calls || []).map(tc => {
   // 深化 3（范围与数据版本绑定）：授权绑定的数据快照 != 当前数据源 → 旧凭证失效
   // （versionDrift → capability 不覆盖，须对新快照重新授权/重签凭证）。
   const covered = payload.capabilities.includes(cap) && !rangeOverscope && !colOverscope &&
-                  !(tc.name === "read_data" && versionDrift);
+                  !(tc.name === "read_data" && versionDrift) &&
+                  !(tc.name === "read_data" && abacDenied);
   return { seq: tc.seq, name: tc.name, capability: cap, scope_detail: scopeDetail,
            verified: certOk && sigOk && notExpired && covered };
 });
@@ -184,6 +193,8 @@ const binding = {
   // 数据版本绑定：授权快照指纹 vs 当前执行数据源指纹（不一致 → 旧授权失效）
   data_binding: auth_binding, current_data_binding: current_binding,
   version_drift: versionDrift,
+  // 动态属性策略（ABAC）：命中的 allow 规则 / 决策（ABAC DENY → 不覆盖）
+  abac_rule: abacRule, abac_decision: abacDecision,
   verified_at: new Date().toISOString(),
 };
 mkdirSync(dirname(outFile), { recursive: true });

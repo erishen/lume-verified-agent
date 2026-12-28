@@ -135,10 +135,17 @@ echo "== ②b policy enforcement (execution-time authorization) =="
 # LUME_UNAUTHORIZED_DEMO=1 演示越权：execute 尝试运行未验证程序 → DENY。
 UNAUTH="${LUME_UNAUTHORIZED_DEMO:-0}"
 python3 - "$HERE/build/agent-plan.json" "$HERE/build/enforcement.json" "$PROG" "$UNAUTH" "$S" <<'PY'
-import json, sys, subprocess, os
+import json, sys, subprocess, os, time
 plan_f, enf_f, prog, demo, S = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+HERE = os.path.dirname(os.path.dirname(plan_f))
 plan = json.load(open(plan_f))
 policy = plan["agent"].get("policy", "allow-read-analyze")
+# 深化 6（动态策略 ABAC）：LUME_ABAC=1 时加载 policies/abac.json 属性策略，
+# 按 subject/resource/environment 实时属性决策（默认 deny、deny-overrides）；
+# LUME_ABAC_TIME 可注入环境时间（反例：过期时间窗 → DENY）。
+abac_on = os.environ.get("LUME_ABAC") == "1"
+abac_policy = json.load(open(os.path.join(HERE, "policies", "abac.json"))) if abac_on else None
+col_sens = abac_policy.get("columns", {}) if abac_policy else {}
 prog_norm = os.path.abspath(prog)
 decisions = []
 for tc in plan["tool_calls"]:
@@ -177,10 +184,35 @@ for tc in plan["tool_calls"]:
                        capture_output=True, text=True)
     decision = r.stdout.strip()
     allowed = (decision == "ALLOW")
+    # ABAC 动态属性决策（与静态 policy 合并：两者都 ALLOW 才允许执行）
+    abac_rule = None
+    abac_decision = None
+    if abac_on and tool == "read_data":
+        _in = tc.get("input", {})
+        _cols = _in.get("cols", [])
+        now = int(os.environ.get("LUME_ABAC_TIME", str(int(time.time()))))
+        ctx = {
+            "subject": {"role": plan["agent"].get("role"), "agent_id": plan["agent"].get("agent_id")},
+            "resource": {"sensitivity": sorted(set(col_sens.get(c, "UNKNOWN") for c in _cols)),
+                         "data_version": plan.get("data_source", {}).get("version"),
+                         "rows": _in.get("rows", [])},
+            "environment": {"now": now, "task": os.environ.get("LUME_ABAC_TASK", plan.get("task"))},
+        }
+        abac_ctx_file = os.path.join(os.path.dirname(plan_f), "abac-context.json")
+        json.dump(ctx, open(abac_ctx_file, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        ar = subprocess.run(["node", os.path.join(HERE, "auth", "abac.mjs"),
+                             "decide", abac_ctx_file], capture_output=True, text=True)
+        abac_decision = ar.stdout.strip()
+        if not abac_decision.startswith("ALLOW:"):
+            decision = abac_decision
+            allowed = False
+        else:
+            abac_rule = abac_decision.split(":", 1)[1]
     decisions.append({"seq": tc["seq"], "tool": tool, "scope": scope,
                       "decision": decision, "authorized": allowed,
                       "data_range": data_range or None, "allowed_cols": allowed_cols or None,
-                      "data_binding": auth_binding, "current_binding": current_binding})
+                      "data_binding": auth_binding, "current_binding": current_binding,
+                      "abac_rule": abac_rule, "abac_decision": abac_decision})
     tc["authorized"] = allowed
     if not allowed:
         tc["denial"] = {"reason": decision.split(":", 1)[1] if ":" in decision else decision,
