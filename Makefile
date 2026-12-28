@@ -24,6 +24,8 @@
 #   make demo-capability-overscope  # Deep-dive counter-example: request rows beyond range -> DENY + not covering
 #   make demo-ca-chain      # Deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent) -> verify-chain
 #   make demo-ca-revoke     # Deep-dive 2 counter-example: revoke certificate -> verifiers reject (CRL)
+#   make demo-column        # Deep-dive 3: column-level authorization (role-based sensitive columns) + row push-down
+#   make demo-column-sensitive  # Deep-dive 3 counter-example: request sensitive column -> DENY + not covering
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -36,7 +38,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -267,6 +269,28 @@ demo-capability-overscope:
 	@echo "Authorization deep-dive counter-example: request rows beyond data range -> policy DENY + capability NOT covering -> intercepted"
 	@LUME_READ_OVERSCOPE=1 bash $(S)/agent-run.sh >/tmp/cap-ov.log 2>&1 || true
 	@python3 -c "import json,glob,os; ev=sorted(glob.glob('evidence/*.json'), key=lambda f: os.path.getmtime(f))[-1]; e=json.load(open(ev)); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; denied='DENY' in d['decision'] and not d['authorized']; cap_fail=not rd['verified']; print('OVERSCORE DENIED' if (denied and cap_fail) else 'UNEXPECTED ALLOW', '- policy:', d['decision'][:60]); print('  capability:', rd['capability'][:60], 'verified=%s (rows beyond data -> not covering)' % rd['verified']); print('  -> read_data intercepted before execution (no side effect): granularity to rows/cols enforced')"
+
+# 授权深化 2（列级权限）：按列敏感度分权——PUBLIC_COLS（所有人可读）与 SENSITIVE_COLS
+# （PRICES/UNITS 仅 analyst 可读）。viewer 角色只授权 PUBLIC_COLS：请求合法列 → ALLOW +
+# capability 覆盖（列级授予）+ 数据投影下推（授权行列进计算，未授权行列裁剪）。
+demo-column:
+	@echo "Authorization deep-dive 2: column-level authorization (role-based sensitive columns) + row push-down"
+	@make clean >/dev/null 2>&1
+	@LUME_AGENT_ROLE=viewer bash $(S)/agent-run.sh >/tmp/col.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; proj=(e['agent']['tool_calls'][0]['output'] or {}).get('projection'); ok=d['authorized'] and rd['verified'] and rd['capability'].endswith('cols[PRODUCTS,CATEGORIES]') and proj and proj.get('pushed_down') and proj.get('cols')==['PRODUCTS','CATEGORIES']; print('COLUMN OK' if ok else 'COLUMN FAIL', '- role=%s cols=%s' % (e['agent']['identity'].get('role'), e['agent']['identity'].get('role_cols'))); print('  capability:', rd['capability']); print('  projection pushed down (rows/cols = authorized range only):', proj.get('rows') if proj else None, 'x', proj.get('cols') if proj else None)"
+	@echo "--- analyst (full sensitive columns allowed) ---"
+	@make clean >/dev/null 2>&1
+	@bash $(S)/agent-run.sh >/tmp/col2.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; ok=rd['verified'] and rd['capability'].endswith('cols[PRODUCTS,CATEGORIES,PRICES,UNITS]'); print('ANALYST FULL-COLS OK' if ok else 'ANALYST FULL-COLS FAIL', '- capability:', rd['capability']); print('  role-based grant: PRICES/UNITS sensitive -> analyst granted, viewer not (least privilege)')"
+
+# 授权深化 2 反例：viewer 请求敏感列（PRICES）→ policy DENY + capability 不覆盖
+# → 执行前拦截（无副作用）——列级授权决定「能读到哪些列」，未授权列即拒。
+demo-column-sensitive:
+	@echo "Authorization deep-dive 2 counter-example: request sensitive column (PRICES) -> policy DENY + capability NOT covering -> intercepted"
+	@make clean >/dev/null 2>&1
+	@LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1 bash $(S)/agent-run.sh >/tmp/col-ov.log 2>&1 || true
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; denied='DENY' in d['decision'] and not d['authorized']; cap_fail=not rd['verified']; print('SENSITIVE DENIED' if (denied and cap_fail) else 'UNEXPECTED ALLOW', '- policy:', d['decision'][:70]); print('  capability:', rd['capability'][:55], 'verified=%s (sensitive column not granted -> not covering)' % rd['verified']); print('  -> read_data intercepted before execution (no side effect): column-level authorization enforced')"
 
 # 可信根强化（评审技术问题 #2）：append-only 事件日志 + 外部只读 Evidence 存储 + 可信时间戳。
 # LUME_TRUSTROOT=1 → 事件追加写（哈希链，不覆盖）+ evidence 写只读存储（写一次 + chmod 0444）；

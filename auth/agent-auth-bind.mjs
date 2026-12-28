@@ -42,14 +42,20 @@ const pubKey = readFileSync(keyFile.replace(/\.key$/, ".pub"), "utf8");
 // 每个工具调用派生 capability（permission:scope，read_data 深化为数据范围级）
 //   read:data/sample.lume:rows[0:5]:cols[PRODUCTS,CATEGORIES,PRICES,UNITS]
 // ——capability 细粒度到数据行/列：授权决定「能读到哪些行/列」，越界 → 不覆盖。
+// 深化 2（列级权限）：capability 用**角色授权列**（role_cols）派生，而非请求列——
+// 按列敏感度分权（PRICES/UNITS 仅 analyst 可读；viewer 只有 PRODUCTS/CATEGORIES）。
 const data_rows = (plan.data_source || {}).rows || 5;
+const role = (plan.agent || {}).role || "analyst";
+const ROLE_COLS = { analyst: ["PRODUCTS", "CATEGORIES", "PRICES", "UNITS"],
+                    viewer: ["PRODUCTS", "CATEGORIES"] };
+const role_cols = (plan.agent || {}).role_cols || ROLE_COLS[role] || ROLE_COLS.analyst;
 const caps = (plan.tool_calls || []).map(tc => {
   const base = `${tc.permission}:${tc.scope}`;
   if (tc.name === "read_data") {
     const _in = tc.input || {};
-    const _rows = _in.rows || [], _cols = _in.cols || [];
+    const _rows = _in.rows || [];
     const r = (_rows.length === 2) ? `rows[${_rows[0]}:${_rows[1]}]` : "";
-    const c = (_cols.length) ? `cols[${_cols.join(",")}]` : "";
+    const c = (role_cols.length) ? `cols[${role_cols.join(",")}]` : "";
     const detail = [r, c].filter(Boolean).join(":");
     return detail ? `${base}:${detail}` : base;
   }
@@ -117,17 +123,22 @@ const notExpired = now <= payload.expires_at && now >= payload.issued_at;
 const per_tool = (plan.tool_calls || []).map(tc => {
   const base = `${tc.permission}:${tc.scope}`;
   // 完整 capability（read_data 带数据范围），与 caps 数组一致
-  let cap = base, scopeDetail = null, rangeOverscope = false;
+  let cap = base, scopeDetail = null, rangeOverscope = false, colOverscope = false;
   if (tc.name === "read_data") {
     const _in = tc.input || {};
     const _rows = _in.rows || [], _cols = _in.cols || [];
     const r = (_rows.length === 2) ? `rows[${_rows[0]}:${_rows[1]}]` : "";
-    const c = (_cols.length) ? `cols[${_cols.join(",")}]` : "";
+    const c = (role_cols.length) ? `cols[${role_cols.join(",")}]` : "";
     scopeDetail = [r, c].filter(Boolean).join(":") || null;
     if (scopeDetail) cap = `${base}:${scopeDetail}`;
     if (_rows.length === 2 && _rows[1] > data_rows) rangeOverscope = true;
+    // 深化 2（列级权限）：请求列必须 ⊆ 角色授权列——请求未授权列（如 viewer 请求
+    // 敏感列 PRICES）→ capability 不覆盖（colOverscope），即使行范围合法。
+    if (_cols.length && role_cols.length) {
+      for (const rc of _cols) if (!role_cols.includes(rc)) { colOverscope = true; break; }
+    }
   }
-  const covered = payload.capabilities.includes(cap) && !rangeOverscope;
+  const covered = payload.capabilities.includes(cap) && !rangeOverscope && !colOverscope;
   return { seq: tc.seq, name: tc.name, capability: cap, scope_detail: scopeDetail,
            verified: certOk && sigOk && notExpired && covered };
 });

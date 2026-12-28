@@ -419,6 +419,18 @@ jobs:
           LUME_READ_OVERSCOPE=1 bash scripts/agent-run.sh >/tmp/cap-ov.log 2>&1 || true
           EV=$(ls -t evidence/*.json | head -1)
           python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; assert 'DENY' in d['decision'] and not d['authorized'] and not rd['verified'], 'overscope should be DENIED'; print('OK: overscope request -> policy DENY + capability not covering (intercepted before execution)')"
+          # ⑨ 授权深化 2（列级权限）：按列敏感度分权——viewer 只授权 PUBLIC_COLS；
+          #     合法请求 ALLOW + capability 覆盖 + 数据投影下推（授权行列进计算）
+          make clean >/dev/null 2>&1 || true
+          LUME_AGENT_ROLE=viewer bash scripts/agent-run.sh >/tmp/col.log 2>&1 || { echo "::error::column run failed"; cat /tmp/col.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::column contract broken"; exit 1; }
+          python3 -c "import json; e=json.load(open('$EV')); a=e['agent']['authentication']; rd=[t for t in a['per_tool'] if t['name']=='read_data'][0]; d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; proj=(e['agent']['tool_calls'][0]['output'] or {}).get('projection'); assert d['authorized'] and rd['verified'] and rd['capability'].endswith('cols[PRODUCTS,CATEGORIES]') and proj and proj['pushed_down'] and proj['cols']==['PRODUCTS','CATEGORIES'], 'column-level grant should be valid'; print('OK: column-level authorization (viewer role cols=PRODUCTS,CATEGORIES, projection pushed down)')"
+          # ⑩ 授权深化 2 反例：viewer 请求敏感列（PRICES）→ policy DENY + capability 不覆盖
+          make clean >/dev/null 2>&1 || true
+          LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1 bash scripts/agent-run.sh >/tmp/col-ov.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json; e=json.load(open('$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; rd=[t for t in e['agent']['authentication']['per_tool'] if t['name']=='read_data'][0]; assert 'DENY' in d['decision'] and not d['authorized'] and not rd['verified'], 'sensitive column should be DENIED'; print('OK: sensitive column request -> policy DENY + capability not covering (column-level authorization enforced)')"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

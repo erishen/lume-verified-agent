@@ -85,6 +85,21 @@ Policy Decision（policy-engine.sh）→ Enforcement（工具执行前拦截）�
   （超出 5 行）→ policy **DENY** + capability **不覆盖** → **执行前拦截**（无副作用）——
   授权决定「能读到哪些行/列」，越界即拒。
 
+**深化 2（`make demo-column`）——列级权限 + 行级过滤下推**：上面授权到行范围 + 列集合；
+本深化按**列敏感度分权**（角色），并把授权范围**下推到数据层**（实际裁剪）：
+
+- **角色权限矩阵**：`PUBLIC_COLS = [PRODUCTS, CATEGORIES]`（所有人可读）与
+  `SENSITIVE_COLS = [PRICES, UNITS]`（仅 `analyst` 角色可读）；`plan.agent.role` 决定角色授权列
+  （`role_cols`），capability 用**角色授权列**派生（非请求列）。
+- **policy-engine 列级判定**：`decide ... <data_range> <data_max_rows> <allowed_cols>`——
+  **请求列必须 ⊆ 授权列**；请求未授权列（如 viewer 请求敏感列 `PRICES`）→
+  `DENY:cols[...] not allowed (sensitive column requested)`。
+- **行级过滤下推**：read_data 的数据层按授权范围**实际裁剪**——`output.projection`
+  （rows 切片 + cols 投影）只含授权行列，未授权行列**不进入计算**（`pushed_down: true`）。
+- **反例 `make demo-column-sensitive`**：`LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1`
+  请求敏感列 → policy **DENY** + capability **不覆盖** → **执行前拦截**——列级授权决定
+  「能读到哪些列」，未授权列即拒（最小权限：viewer 只读 PUBLIC_COLS）。
+
 ### 人工审批（Human-in-the-loop，绑定 run_id + event_id + input_hash）
 
 `LUME_APPROVAL_REQUIRED=1` 时，`run-verified.sh` 在 `verify → build` 之间插入**真实审批
@@ -414,6 +429,12 @@ make demo-capability
 
 # 授权深化反例：请求 rows 超出数据范围 → DENY + capability 不覆盖（执行前拦截）
 make demo-capability-overscope
+
+# 授权深化 2：列级权限 + 行级过滤下推（角色按敏感度分权，授权范围下推数据层）
+make demo-column
+
+# 授权深化 2 反例：请求敏感列（PRICES）→ DENY + capability 不覆盖（执行前拦截）
+make demo-column-sensitive
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

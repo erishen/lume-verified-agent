@@ -100,6 +100,27 @@ Policy Decision (policy-engine.sh) → Enforcement (intercept before execution) 
   **intercepted before execution** (no side effect) — authorization decides "which
   rows/cols can be read"; out of range is refused.
 
+**Deep-dive 2 (`make demo-column`) — column-level authorization + row push-down**: the
+above authorizes a row range + column set; this deep-dive separates privileges **by column
+sensitivity** (role-based) and **pushes the authorized range down to the data layer**
+(actual pruning):
+
+- **Role permission matrix**: `PUBLIC_COLS = [PRODUCTS, CATEGORIES]` (readable by all) and
+  `SENSITIVE_COLS = [PRICES, UNITS]` (readable only by the `analyst` role); `plan.agent.role`
+  determines `role_cols`, and the capability is derived from **role_cols** (not the request's
+  columns).
+- **policy-engine column-level decision**: `decide ... <data_range> <data_max_rows> <allowed_cols>`
+  — **requested columns must be a subset of the authorized columns**; requesting an
+  unauthorized column (e.g. `viewer` requesting sensitive `PRICES`) →
+  `DENY:cols[...] not allowed (sensitive column requested)`.
+- **Row-level filter push-down**: the data layer **actually prunes** to the authorized range —
+  `output.projection` (rows slice + cols projection) contains only authorized rows/cols;
+  unauthorized rows/cols **never enter computation** (`pushed_down: true`).
+- **Counter-example `make demo-column-sensitive`**:
+  `LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1` requests a sensitive column → policy **DENY**
+  + capability **not covering** → **intercepted before execution** — column-level authorization
+  decides "which columns can be read" (least privilege: `viewer` reads PUBLIC_COLS only).
+
 ### Human-in-the-loop approval (binds run_id + event_id + input_hash)
 
 With `LUME_APPROVAL_REQUIRED=1`, `run-verified.sh` inserts a **real approval event**
@@ -490,6 +511,12 @@ make demo-capability
 
 # Authorization deep-dive counter-example: request rows beyond data range -> DENY + not covering (intercepted)
 make demo-capability-overscope
+
+# Authorization deep-dive 2: column-level authorization + row push-down (role-based sensitivity, data-layer pruning)
+make demo-column
+
+# Authorization deep-dive 2 counter-example: request sensitive column (PRICES) -> DENY + not covering (intercepted)
+make demo-column-sensitive
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

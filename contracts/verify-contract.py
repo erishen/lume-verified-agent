@@ -161,6 +161,37 @@ def main(evf):
                 chk(cert.get("payload", {}).get("public_key") == auth.get("public_key"),
                     "auth.cert.pubkey", "certificate public_key == credential verify public_key")
                 chk(auth.get("cert_valid") is True, "auth.cert.valid", "certificate valid (CA sig + expiry)")
+    # AU-3 列级授权自洽（深化 2）：read_data 的 capability 列 ⊆ 角色授权列（role_cols）；
+    # 数据投影（output.projection）与 input rows/cols 一致（行级过滤下推）；
+    # policy 判定 DENY（敏感列/越界）→ per_tool verified False（capability 不覆盖）。
+    agent_obj = e.get("agent") or {}
+    role_cols = (agent_obj.get("identity") or {}).get("role_cols") \
+        or (auth or {}).get("role_cols")
+    rd_pt = [t for t in ((auth or {}).get("per_tool") or []) if t.get("name") == "read_data"]
+    if rd_pt and role_cols:
+        rd = rd_pt[0]
+        cap = rd.get("capability", "")
+        # capability 里声明的授权列（cols[...]）必须与角色授权列集合一致
+        import re as _re
+        cm = _re.search(r"cols\[([^\]]+)\]", cap)
+        if cm:
+            cap_cols = [c.strip() for c in cm.group(1).split(",") if c.strip()]
+            chk(set(cap_cols) == set(role_cols),
+                "auth.col.role", "read_data capability cols == role_cols (column-level grant)")
+        # 数据投影下推自洽：output.projection.rows/cols == input.rows/cols
+        rd_tc = [tc for tc in (agent_obj.get("tool_calls") or []) if tc.get("name") == "read_data"]
+        if rd_tc:
+            _proj = (rd_tc[0].get("output") or {}).get("projection")
+            _inp = rd_tc[0].get("input") or {}
+            if _proj:
+                chk(_proj.get("pushed_down") is True, "auth.col.pushdown", "data-layer projection pushed down")
+                chk(_proj.get("rows") == _inp.get("rows") and _proj.get("cols") == _inp.get("cols"),
+                    "auth.col.proj", "projection rows/cols == request rows/cols (authorized range only)")
+    # 列级权限与 policy 一致：read_data 判定 DENY → per_tool verified False
+    rd_enf = [d for d in enf.get("decisions", []) if d.get("tool") == "read_data"]
+    if rd_enf and rd_pt and "DENY" in str(rd_enf[0].get("decision", "")):
+        chk(rd_pt[0].get("verified") is False, "auth.col.deny",
+            "policy DENY on read_data -> capability NOT covering (column/range not granted)")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

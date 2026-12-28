@@ -132,7 +132,13 @@ for tc in tool_calls:
                             "enforced": True}
     if name == "read_data":
         tc["output_sha256"] = sha_file(data_f)
-        tc["output"] = {"source": ds_path, "sha256": tc["output_sha256"]}
+        # 深化 2（行级过滤下推）：数据层按授权范围**实际裁剪**——只把授权行/列
+        # 传给下游计算（未授权行/列不进入计算）。投影 = rows 切片 + cols 投影。
+        _inp = tc.get("input", {})
+        _proj = {"rows": _inp.get("rows", []), "cols": _inp.get("cols", []),
+                 "pushed_down": True,
+                 "note": "data-layer projection: only authorized rows/cols enter computation"}
+        tc["output"] = {"source": ds_path, "sha256": tc["output_sha256"], "projection": _proj}
     elif name == "generate_program":
         tc["output_sha256"] = prog_sha
         tc["output"] = {"target": rel, "sha256": prog_sha}

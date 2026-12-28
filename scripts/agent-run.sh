@@ -50,6 +50,16 @@ data_cols = ["PRODUCTS", "CATEGORIES", "PRICES", "UNITS"]
 data_rows = int(data_source.get("rows", 5))
 # 反例：LUME_READ_OVERSCOPE=1 → Agent 请求读取超出数据范围的区间（越权，应 DENY）
 req_rows = [0, data_rows + 10] if os.environ.get("LUME_READ_OVERSCOPE") == "1" else [0, data_rows]
+# 深化 2（列级权限）：角色按敏感度分权——PUBLIC_COLS（所有人可读）与 SENSITIVE_COLS
+# （PRICES/UNITS 仅 analyst 可读）。默认角色 analyst（全列）；LUME_AGENT_ROLE=viewer 反例。
+role = os.environ.get("LUME_AGENT_ROLE", "analyst")
+role_cols = {"analyst": data_cols, "viewer": ["PRODUCTS", "CATEGORIES"]}
+allowed_cols = role_cols.get(role, data_cols)
+# 请求列：默认请求角色授权列；LUME_READ_SENSITIVE=1 反例（viewer 请求敏感列 PRICES → 越权）
+if os.environ.get("LUME_READ_SENSITIVE") == "1":
+    req_cols = allowed_cols + ["PRICES"]
+else:
+    req_cols = list(allowed_cols)
 plan = {
     "schema": "lume-agent-plan/2",
     "agent": {
@@ -59,6 +69,8 @@ plan = {
         "runner": "agent-run.sh",
         "policy": "allow-read-analyze",       # 权限策略：读数据 + 生成/验证/执行分析程序
         "authorized_by": "policy-allow-read-analyze",
+        "role": role,                          # 列级权限：角色（analyst/viewer）
+        "role_cols": allowed_cols,             # 角色授权列（PUBLIC_COLS + SENSITIVE_COLS 视角色）
     },
     "task": task,
     "model": model,  # 脚本回放 "scripted-replay"；--llm 时 LLM_MODEL（真实模型）
@@ -75,7 +87,7 @@ plan = {
     "tool_calls": [
         {"seq": 1, "name": "read_data", "provider": "lume-core", "provider_version": "0.17.4",
          "permission": "read", "authorized": True, "scope": ds_path,
-         "input": {"source": ds_path, "rows": req_rows, "cols": data_cols}, "status": "ok"},
+         "input": {"source": ds_path, "rows": req_rows, "cols": req_cols}, "status": "ok"},
         {"seq": 2, "name": "generate_program", "provider": "agent-run.sh", "provider_version": "v1",
          "permission": "write", "authorized": True, "scope": rel,
          "input": {"target": rel, "task": task}, "status": "ok"},
@@ -139,14 +151,17 @@ for tc in plan["tool_calls"]:
             _c = "cols[%s]" % ",".join(_cols) if _cols else ""
             data_range = ":".join(x for x in [_r, _c] if x)
         data_max_rows = str(plan.get("data_source", {}).get("rows", 5))
+    # 深化 2（列级权限）：角色授权列集合（plan.agent.role_cols）传给 policy-engine，
+    # 判定「请求列 ⊆ 授权列」——请求未授权列（如 viewer 请求敏感列 PRICES）→ DENY。
+    allowed_cols = ",".join(plan.get("agent", {}).get("role_cols", []))
     r = subprocess.run(["bash", os.path.join(S, "policy-engine.sh"), "decide",
-                        tool, decide_scope, policy, prog_norm, data_range, data_max_rows],
+                        tool, decide_scope, policy, prog_norm, data_range, data_max_rows, allowed_cols],
                        capture_output=True, text=True)
     decision = r.stdout.strip()
     allowed = (decision == "ALLOW")
     decisions.append({"seq": tc["seq"], "tool": tool, "scope": scope,
                       "decision": decision, "authorized": allowed,
-                      "data_range": data_range or None})
+                      "data_range": data_range or None, "allowed_cols": allowed_cols or None})
     tc["authorized"] = allowed
     if not allowed:
         tc["denial"] = {"reason": decision.split(":", 1)[1] if ":" in decision else decision,
