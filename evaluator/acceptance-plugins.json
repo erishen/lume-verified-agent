@@ -1,0 +1,34 @@
+{
+  "criteria_id": "analyze-sample-plugins-v1",
+  "task": "plugin-based independent acceptance: numeric metrics + domain rules + independent oracle",
+  "plugins": [
+    {
+      "module": "numeric-metrics",
+      "config": {
+        "checks": [
+          { "name": "rows", "op": "eq", "value": 5, "why": "sample.lume has 5 product rows" },
+          { "name": "total_units", "op": "eq", "value": 710, "why": "sample.lume UNITS sum = 710" },
+          { "name": "mean_price", "op": "range", "min": 100, "max": 200, "why": "sample.lume PRICES mean in [100,200]" }
+        ]
+      }
+    },
+    {
+      "module": "domain-rules",
+      "config": {
+        "rules": [
+          { "kind": "metric", "name": "total_units", "op": "gt", "value": 0, "why": "business constraint: total units must be positive" },
+          { "kind": "metric", "name": "mean_price", "op": "range", "min": 100, "max": 220, "why": "domain sanity: unit price range consistent with sample catalog" },
+          { "kind": "category_consistency", "data": "data/sample.lume", "why": "category unit aggregates must match independent aggregation of the source" }
+        ]
+      }
+    },
+    {
+      "module": "oracle-diff",
+      "config": {
+        "oracle_data": "data/sample.lume",
+        "metrics": ["rows", "total_units", "mean_price"],
+        "tolerance": 0.01
+      }
+    }
+  ]
+}

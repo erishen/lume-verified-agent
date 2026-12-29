@@ -43,6 +43,8 @@
 #   make demo-sandbox      # P4: restricted worker + path/env allowlists + secret guard
 #   make demo-sandbox-deny # P4 counter-examples: path escape + resource limit exceeded
 #   make demo-redteam      # External validation: independent Red Team Agent -> attack log in Evidence (RT-1)
+#   make demo-eval-plugins # Evaluator plugin system: numeric metrics + domain rules + independent oracle
+#   make demo-eval-plugins-reject  # Evaluator counter-examples: domain violation / oracle data mismatch
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -55,7 +57,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-redteam demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -573,6 +575,28 @@ demo-redteam:
 	@BASE=$$(ls -t evidence/*.json | head -1); node redteam/red-team-agent.mjs --baseline "$$BASE" -o evidence/redteam.json
 	@python3 contracts/verify-contract.py evidence/redteam.json | tail -1
 	@python3 -c "import json; e=json.load(open('evidence/redteam.json')); s=e['redteam']['summary']; assert s['bypassed']==0 and s['blocked']==s['total'] and s['total']>=14; print('RED TEAM VERIFIED — %d/%d blocked, %d bypassed across %s' % (s['blocked'], s['total'], s['bypassed'], ', '.join(s['categories'])))"
+
+# 插件化独立 Evaluator（回应评审「Evaluator 仍初级」）：依赖注入插件体系——
+# numeric-metrics（数值指标）+ domain-rules（领域约束/类别聚合一致性）+
+# oracle-diff（独立数据源 + 独立实现重算比对）；契约 EV-7 校验 verdict 自洽。
+demo-eval-plugins:
+	@echo "Plugin-based independent Evaluator: numeric metrics + domain rules + independent oracle (EV-7)"
+	@make clean >/dev/null 2>&1
+	@bash $(S)/agent-run.sh >/tmp/ep.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); v=e['evaluation_plugins']; ok=v['verdict']=='accept' and len(v['plugins'])==3 and all(c['ok'] for p in v['plugins'] for c in p['checks']); print('EVALUATOR PLUGINS OK' if ok else 'EVALUATOR PLUGINS FAIL', '- %d plugins, %d/%d checks passed' % (len(v['plugins']), sum(1 for p in v['plugins'] for c in p['checks'] if c['ok']), sum(len(p['checks']) for p in v['plugins'])))"
+
+# Evaluator 反例：领域规则违反 / 独立预言机数据源与 Agent 结果不符 → REJECT
+demo-eval-plugins-reject:
+	@echo "Plugin Evaluator counter-examples: domain rule violation + oracle data mismatch -> REJECT"
+	@make clean >/dev/null 2>&1
+	@bash $(S)/agent-run.sh >/tmp/ep-d.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['output']['stdout']=[s.replace('mean_price   = ','mean_price   = 9999.0 # ') if s.startswith('mean_price') else s for s in e['output']['stdout']]; json.dump(e,open(p,'w'))" "$$EV"
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" >/tmp/ep-d-res.log 2>&1 && echo "UNEXPECTED ACCEPT" || echo "DOMAIN RULE REJECT — $$(head -1 /tmp/ep-d-res.log)"
+	@make clean >/dev/null 2>&1
+	@bash $(S)/agent-run.sh >/tmp/ep-o.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); LUME_EVAL_ORACLE_DATA=data/wrong-sample.lume node evaluator/evaluate-plugins.mjs "$$EV" >/tmp/ep-o-res.log 2>&1 && echo "UNEXPECTED ACCEPT" || echo "ORACLE MISMATCH REJECT — $$(head -1 /tmp/ep-o-res.log)"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

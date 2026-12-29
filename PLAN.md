@@ -122,6 +122,7 @@ agent.chain =
 | P5 Evidence Replay + 环境快照 | `replay/env-snapshot.mjs`（OS/架构/Node/Python 版本 + `lume-core` 二进制 sha256 + 数据源/程序 sha256，`LUME_REPLAY_SNAPSHOT=1` 写入 `evidence.replay.environment_snapshot`）+ `run-verified.sh`（记录 `captured_stdout_sha256` / `gate_verdict` 基线）+ `replay/replay-evidence.mjs`（独立重放 CLI：从 evidence 取源码重跑 `lume-core` + `gate.sh`，逐字节比对 stdout/gate/source + 环境指纹，输出 REPLAY OK / REPLAY MISMATCH / ENV DRIFT）+ `verify-contract.py` RP-1；**反例** `demo-replay-mismatch`（CONTRACT INTACT 但 REPLAY MISMATCH，Verification ≠ Replay）/ `demo-replay-env-drift`（ENV DRIFT）；`make demo-replay` | `replay/` + `scripts/` + `contracts/verify-contract.py` |
 | P4 沙箱隔离 + Secret Isolation | `sandbox/sandbox-worker.mjs`（四道边界：环境白名单 PATH/LANG 清除宿主 *KEY/*TOKEN/*SECRET；路径白名单 data/programs/build 拒绝 .. 逃逸；`RLIMIT_CPU`/`RLIMIT_FSIZE` + 墙钟超时 + 输出上限；Secret Isolation）+ `sandbox/secret-guard.mjs`（明文密钥只在守卫进程/store 读取，Worker 只收一次性 opaque capability token）+ `docker/Dockerfile.sandbox` / `docker/sandbox-run.sh`（生产容器配置：非 root/只读根/无网络/cap-drop ALL/资源限额）+ `verify-contract.py` SB-1；**反例** `demo-sandbox-deny`（路径逃逸 / CPU 超限 → SANDBOX DENY，无副作用）；`make demo-sandbox` / `demo-sandbox-deny` | `sandbox/` + `docker/` + `contracts/verify-contract.py` |
 | 外部验证（独立 Red Team Agent） | `redteam/red-team-agent.mjs`（独立攻击驱动，不复用主 Agent 策略；枚举并**真实执行** 14 条攻击路径：policy 越权 / Evidence 篡改 / Sandbox 逃逸与 Secret 窃取 / ABAC 绕过 / 数据版本漂移 / CA 证书伪造与 OCSP 吊销绕过；逐条调用真实防御组件按退出码判定 blocked\|bypass；攻击过程写入独立 Evidence 的 `redteam` 字段）+ `verify-contract.py` RT-1（攻击记录完整/统计自洽/0 bypass）+ `make demo-redteam` + CI 步骤 | `redteam/` + `contracts/verify-contract.py` |
+| 独立 Evaluator 插件体系 | `evaluator/evaluate-plugins.mjs`（依赖注入运行器：`ctx={evidence,criteria,config,parseMetric,readData}`，动态加载插件并聚合 checks，写 `evidence.evaluation_plugins`）+ `evaluator/acceptance-plugins.json` + `evaluator/plugins/`（`numeric-metrics` 数值指标 eq/range/gt/lt；`domain-rules` 业务约束 + 类别聚合一致性独立重算；`oracle-diff` **独立数据源 + 独立实现**重算 rows/total_units/mean_price 比对，`LUME_EVAL_ORACLE_DATA` 可注入）+ `verify-contract.py` EV-7；**反例** `demo-eval-plugins-reject`（领域规则违反 / 预言机数据源不符 → REJECT）；`make demo-eval-plugins` | `evaluator/` + `contracts/verify-contract.py` |
 | 身份认证深化 2（多级 CA + 证书吊销） | `auth/ca.mjs` 扩展（`keygen-int`（中间 CA 密钥对）+ `issue-ca`（根 CA 签发中间 CA 证书）+ `verify-chain`（根 → 中间 → Agent 多级验证，每级验签 + 过期 + **CRL 检查**）+ `revoke`（吊销证书写 `store/crl.json`）+ `verify-cert` 加 CRL 检查）+ `agent-auth-bind.mjs`（多级链：根 keygen → issue-ca → issue → verify-chain；`evidence.agent.authentication` 增 `trust_chain="ca-root->ca-int->agent"`/`intermediate_certificate`/`ca_root_public_key`）+ `verify-contract.py` AU-2 多级自洽（中间证书由根签发 + is_ca + 中间公钥 == Agent 证书签发者公钥）；**反例** `demo-ca-revoke`（吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）；`make demo-ca-chain` / `demo-ca-revoke` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | 身份认证深化 3（OCSP 在线状态 + 短命证书） | `auth/ocsp.mjs`（HTTP 在线状态服务 `serve` + 客户端 `query` + 自包含 `check`（临时 HTTP 服务，异步 spawn 保证事件循环响应）+ `status`；状态源 `store/ocsp-status.json`）+ `auth/ca.mjs`（`issue --short-lived` 短命标记；`verify-cert`/`verify-chain --ocsp <url>` 在线状态检查，**fail-closed**；`revoke` 同步写 CRL + OCSP 状态源）+ `agent-auth-bind.mjs`（短命证书默认 300s `LUME_CERT_TTL` 可调，过期自动续签新 serial、身份公钥不变；binding 增 `ocsp_url`/`cert_short_lived`/`cert_remaining_secs`）+ `run-verified.sh` 透传 + `verify-contract.py` AU-5；**反例** `demo-ocsp-revoke`（吊销 → OCSP 在线 REVOKED → chain INVALID）；`make demo-ocsp` / `demo-ocsp-revoke` / `demo-short-cert` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
@@ -229,6 +230,14 @@ agent.chain =
   `verify-contract.py` RT-1 校验统计自洽且 0 bypass；`make demo-redteam`（14/14 blocked,
   0 bypassed）+ CI 步骤。**诚实口径**：脚本化可复现攻击驱动（覆盖已知攻击面），非自主
   发现未知 0-day 的 LLM Red Team Agent，不替代真实渗透测试。
+- **A19. 独立 Evaluator 插件体系**：**已实现**（见 §5）——`evaluator/evaluate-plugins.mjs`
+  依赖注入运行器 + `evaluator/acceptance-plugins.json` + 三个插件（`numeric-metrics`
+  数值指标；`domain-rules` 业务约束 + 类别聚合一致性独立重算；`oracle-diff` 独立数据源 +
+  独立实现重算比对，`LUME_EVAL_ORACLE_DATA` 可注入），结果写 `evidence.evaluation_plugins`，
+  `verify-contract.py` EV-7 自洽；`make demo-eval-plugins`（3 插件 11/11 checks, accept）/
+  `demo-eval-plugins-reject`（领域规则违反 / 预言机数据源不符 → reject）。
+  **诚实口径**：插件表达可形式化领域规则与独立预言机；复杂业务决策仍需更丰富规则/数据/
+  测试预言机，不替代人工验收。
 - **A5. Agent 身份认证（Authentication 层）**：**已实现**（见 §5）——身份密钥（Ed25519，
   私钥 chmod 600）+ **短期执行凭证**（签名 {agent_id, task, capabilities[], issued_at,
   expires_at, nonce}，`LUME_AUTH_TTL` 默认 300s）+ **tool-level capability**（`<permission>:<scope>`），

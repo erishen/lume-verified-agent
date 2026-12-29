@@ -351,6 +351,23 @@ references / single root / single sink / synthetic markers). The web demo's
   independent evaluator judges **REJECT** (mean_price=899.5 outside [100,200]) — **full evidence
   ≠ correct agent** (the "decision correctness" gap: an intact chain does not mean the task is right).
 
+**Plugin-based extension (`make demo-eval-plugins`) — domain rules + independent oracle**:
+
+- `evaluator/evaluate-plugins.mjs` loads pluggable modules via dependency injection
+  (`ctx = { evidence, criteria, config, parseMetric, readData }`), declared in
+  `evaluator/acceptance-plugins.json`: **`numeric-metrics`** (eq/range/gt/lt),
+  **`domain-rules`** (business constraints + category aggregate consistency: independently
+  aggregates `data/sample.lume` CATEGORIES/UNITS and compares per-category report lines),
+  **`oracle-diff`** (**independent data source + independent implementation** recomputing
+  rows/total_units/mean_price vs. reported output).
+- Results land in `evidence.evaluation_plugins`, with contract **EV-7** checking verdict
+  consistency against all plugin checks.
+- **Counter-examples `make demo-eval-plugins-reject`**: domain rule violation (unit price above
+  domain cap) or `LUME_EVAL_ORACLE_DATA=data/wrong-sample.lume` (oracle data mismatch) → **REJECT**.
+- **Honest scope**: plugins express formaliable domain rules and independent oracles; complex
+  business decisions still need richer rules, independent data and test oracles, and do not
+  replace human acceptance.
+
 ## Data input boundary: native CSV/JSON → schema auto-detect → version management
 
 `make demo-external` — **from a fixed sample toward real business data** (review GitHub #2):
@@ -728,6 +745,10 @@ make demo-sandbox-deny
 
 # External validation: independent Red Team Agent executes 14 attacks -> Evidence (RT-1)
 make demo-redteam
+
+# Plugin-based independent Evaluator: numeric metrics + domain rules + independent oracle
+make demo-eval-plugins
+make demo-eval-plugins-reject
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

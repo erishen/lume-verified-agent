@@ -337,6 +337,17 @@ def main(evf):
         chk(sm.get("total") == len(atks) and sm.get("blocked") == nb and sm.get("bypassed") == nby,
             "redteam.summary", "summary counts match attack outcomes")
         chk(nby == 0, "redteam.no.bypass", "no attack bypassed the defense components")
+    # EV-7 插件化独立 Evaluator：插件记录完整，verdict 与所有 checks 一致
+    ep = e.get("evaluation_plugins")
+    if ep:
+        plugs = ep.get("plugins") or []
+        allc = [c for p in plugs for c in (p.get("checks") or [])]
+        chk(bool(plugs) and bool(allc), "eval.plugins.present",
+            "plugin-based independent evaluation recorded")
+        chk(all(p.get("plugin") and isinstance(p.get("checks"), list) for p in plugs),
+            "eval.plugins.records", "every evaluator plugin records plugin name and checks")
+        chk((ep.get("verdict") == "accept") == all(c.get("ok") is True for c in allc),
+            "eval.plugins.verdict", "evaluator verdict consistent with all plugin checks")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

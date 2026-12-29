@@ -284,6 +284,19 @@ build | execute | result）· input_hash · output_hash · timestamp · signatur
   但独立 Evaluator 判定 **REJECT**（mean_price=899.5 超 [100,200]）——**完整 Evidence ≠ 正确 Agent**
   （评审「决策正确性」：链条完整不等于任务正确）。
 
+**插件化扩展（`make demo-eval-plugins`）——领域规则 + 独立测试预言机**：
+
+- `evaluator/evaluate-plugins.mjs` 通过依赖注入（`ctx = { evidence, criteria, config, parseMetric, readData }`）
+  加载可插拔插件，`evaluator/acceptance-plugins.json` 声明插件组合：
+  **`numeric-metrics`**（数值指标 eq/range/gt/lt）、**`domain-rules`**（业务约束 +
+  类别聚合一致性：独立聚合 `data/sample.lume` 的 CATEGORIES/UNITS 与报告逐类比对）、
+  **`oracle-diff`**（**独立数据源 + 独立实现**重算 rows/total_units/mean_price 与输出逐项比对）。
+- 结果写入 `evidence.evaluation_plugins`，契约 **EV-7** 校验 verdict 与所有插件 checks 一致。
+- **反例 `make demo-eval-plugins-reject`**：领域规则违反（单价超领域上限）或
+  `LUME_EVAL_ORACLE_DATA=data/wrong-sample.lume`（独立预言机数据源不符）→ **REJECT**。
+- **诚实口径**：插件表达可形式化的领域规则与独立预言机；复杂业务决策仍需更丰富的
+  领域规则、独立数据与测试预言机，不替代人工验收。
+
 ## 数据输入边界：原生 CSV/JSON → Schema 自动识别 → 版本管理
 
 `make demo-external` —— **从固定样例走向真实业务数据**（评审 GitHub #2）：
@@ -610,6 +623,10 @@ make demo-sandbox-deny
 
 # 外部验证：独立 Red Team Agent 真实执行 14 条攻击路径 -> 攻击过程入 Evidence (RT-1)
 make demo-redteam
+
+# 插件化独立 Evaluator：数值指标 + 领域规则 + 独立测试预言机
+make demo-eval-plugins
+make demo-eval-plugins-reject
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

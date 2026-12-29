@@ -566,6 +566,22 @@ jobs:
           node redteam/red-team-agent.mjs --baseline "$BASE" -o evidence/redteam.json || { echo "::error::redteam found a bypass"; exit 1; }
           python3 contracts/verify-contract.py evidence/redteam.json | grep -q "CONTRACT INTACT" || { echo "::error::redteam contract broken"; exit 1; }
           python3 -c "import json; s=json.load(open('evidence/redteam.json'))['redteam']['summary']; assert s['bypassed']==0 and s['blocked']==s['total'] and s['total']>=14, 'redteam should block all known attacks'; print('OK: independent Red Team Agent (%d/%d blocked, 0 bypassed across %s, RT-1 intact)' % (s['blocked'], s['total'], ', '.join(s['categories'])))"
+          # ㉘ 插件化独立 Evaluator：数值指标 + 领域规则 + 独立预言机（EV-7）
+          make clean >/dev/null 2>&1 || true
+          bash scripts/agent-run.sh >/tmp/ep.log 2>&1 || { echo "::error::eval-plugins run failed"; cat /tmp/ep.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          node evaluator/evaluate-plugins.mjs "$EV" >/tmp/ep-res.log 2>&1 || { echo "::error::eval-plugins should accept"; cat /tmp/ep-res.log; exit 1; }
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::eval-plugins contract broken"; exit 1; }
+          python3 -c "import json; v=json.load(open('$EV'))['evaluation_plugins']; n=sum(len(p['checks']) for p in v['plugins']); assert v['verdict']=='accept' and len(v['plugins'])==3 and all(c['ok'] for p in v['plugins'] for c in p['checks']), 'all plugin checks should pass'; print('OK: plugin-based independent Evaluator (%d plugins, %d/%d checks, EV-7 intact)' % (len(v['plugins']), n, n))"
+          # ㉙ Evaluator 反例：独立预言机数据源不符 -> REJECT（链条完整 ≠ 任务正确）
+          make clean >/dev/null 2>&1 || true
+          bash scripts/agent-run.sh >/tmp/ep-o.log 2>&1 || { echo "::error::eval-plugins deny run failed"; cat /tmp/ep-o.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          if LUME_EVAL_ORACLE_DATA=data/wrong-sample.lume node evaluator/evaluate-plugins.mjs "$EV" >/dev/null 2>&1; then
+            echo "::error::oracle mismatch should be rejected"; exit 1
+          else
+            echo "OK: independent oracle data mismatch -> Evaluator REJECT (full chain != correct task)"
+          fi
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |
