@@ -47,6 +47,10 @@ fi
 tr -d '\r' < "$RUN" > "$HERE/build/run.norm"
 out_sha=$(sha < "$HERE/build/run.norm")
 ts=$(date +%s)
+# P5 执行环境快照（LUME_REPLAY_SNAPSHOT=1）：捕获 OS/工具链/数据源/程序指纹供独立重放
+if [ "${LUME_REPLAY_SNAPSHOT:-0}" = "1" ]; then
+  node "$HERE/replay/env-snapshot.mjs" -o "$HERE/build/env-snapshot.json" --program "$PROG" >/dev/null 2>&1 || true
+fi
 RUN_ID="run-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$HERE/evidence"
 EV="$HERE/evidence/$RUN_ID.json"
@@ -348,6 +352,10 @@ evidence = {
                      if os.path.exists(os.path.join(HERE, "build", "abac-context.json")) else None),
     "column_crypto": (json.load(open(os.path.join(HERE, "build", "col-unwrapped.json")))
                       if os.path.exists(os.path.join(HERE, "build", "col-unwrapped.json")) else None),
+    # P5 Execution Replay：环境快照 + 捕获时 stdout/gate 基线（独立于 Evidence Verification）
+    "replay": ({"environment_snapshot": json.load(open(os.path.join(HERE, "build", "env-snapshot.json"))),
+                "captured_stdout_sha256": out_sha, "gate_verdict": m["gate"]["verdict"]}
+               if os.path.exists(os.path.join(HERE, "build", "env-snapshot.json")) else None),
     "events": events,                                 # 事件级 Evidence（演进点②）
     "agents": multi_agents,                            # 多 Agent 协作（演进点②扩展）
     "input": {"args": args},

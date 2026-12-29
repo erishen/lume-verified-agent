@@ -291,6 +291,18 @@ def main(evf):
         if denied_mc:
             chk(all((t.get("output") or {}).get("intercepted") is True for t in denied_mc),
                 "mcp.intercept", "DENIED tool calls intercepted before execution (no side effect)")
+    # RP-1 P5 Evidence Replay：环境快照完整 + 捕获时 stdout/gate 基线与 evidence 一致
+    rep = e.get("replay")
+    if rep:
+        snap = rep.get("environment_snapshot") or {}
+        req = ["platform", "arch", "node_version", "python_version",
+               "lume_core_bin_sha256", "data_source_sha256", "program_sha256"]
+        chk(all(k in snap for k in req), "replay.snapshot",
+            "environment snapshot captures platform/toolchain/data/program fingerprints")
+        chk(rep.get("captured_stdout_sha256") == (e.get("output") or {}).get("stdout_sha256"),
+            "replay.stdout.baseline", "captured stdout_sha256 == evidence output.stdout_sha256")
+        chk(rep.get("gate_verdict") == (e.get("chain") or {}).get("gate_verdict"),
+            "replay.gate.baseline", "captured gate_verdict == chain.gate_verdict")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

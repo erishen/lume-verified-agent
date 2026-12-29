@@ -520,6 +520,28 @@ non-Lume Agents**:
 > and has not yet attached a real Claude Code / Codex process; container / WASI sandboxing
 > and secret isolation belong to later P4 work.
 
+## P5: Evidence Replay + environment snapshot (`make demo-replay`)
+
+Separates **Evidence Verification** from **Execution Replay** as two distinct layers:
+
+- **Environment snapshot** (`replay/env-snapshot.mjs`, `LUME_REPLAY_SNAPSHOT=1`): captures
+  OS/arch, Node/Python versions, `lume-core` binary sha256, data-source sha256, and program
+  sha256 into `evidence.replay.environment_snapshot`; contract **RP-1** verifies snapshot
+  completeness and baseline self-consistency.
+- **Independent replay CLI** (`replay/replay-evidence.mjs <evidence.json>`): re-runs
+  `lume-core` and `gate.sh` from the evidence's source, comparing `stdout_sha256` /
+  `gate_verdict` / `source_sha256` byte-for-byte plus the environment fingerprint — outputs
+  `REPLAY OK` / `REPLAY MISMATCH` / `ENV DRIFT`.
+- **Counter-example `make demo-replay-mismatch`**: internally self-consistent evidence
+  (**CONTRACT INTACT**) whose re-execution disagrees → **REPLAY MISMATCH** — proving
+  Verification (recompute record hashes) ≠ Replay (re-execute and compare).
+- **Counter-example `make demo-replay-env-drift`**: toolchain fingerprint drift →
+  **ENV DRIFT**, baseline no longer directly comparable.
+
+> **Honest scope**: controlled same-environment/same-input reference replay; no guarantee of
+> bit-level equivalence across machines/versions, and no proof of business correctness;
+> full container image / sealed dependency snapshots remain later work.
+
 ## Status
 
 **Implemented and verified end-to-end.** `make demo` runs
@@ -643,6 +665,13 @@ make demo-mcp
 
 # P3 counter-example: external Agent requests unverified program -> gateway DENY
 make demo-mcp-deny
+
+# P5: environment snapshot + independent Execution Replay CLI
+make demo-replay
+
+# P5 counter-examples: self-consistent evidence but replay mismatch / environment drift
+make demo-replay-mismatch
+make demo-replay-env-drift
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

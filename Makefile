@@ -37,6 +37,9 @@
 #   make demo-col-crypto-deny   # Authorization deep-dive 8 counter-example: unauthorized column stays sealed
 #   make demo-mcp          # P3: external (non-Lume) Agent via MCP-like Tool Gateway -> contract-consistent evidence
 #   make demo-mcp-deny     # P3 counter-example: external Agent requests unverified program -> gateway DENY
+#   make demo-replay       # P5: environment snapshot + independent Execution Replay CLI
+#   make demo-replay-mismatch  # P5 counter-example: contract INTACT but replay MISMATCH
+#   make demo-replay-env-drift # P5 counter-example: environment snapshot drift
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -49,7 +52,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -498,6 +501,34 @@ demo-mcp-deny:
 	@node gateway/external-agent.mjs --deny -o evidence/mcp-agent-deny.json >/tmp/mcp-d.log 2>&1
 	@python3 contracts/verify-contract.py evidence/mcp-agent-deny.json | tail -1
 	@python3 -c "import json; e=json.load(open('evidence/mcp-agent-deny.json')); tcs=e['agent']['tool_calls']; den=[t for t in tcs if not t['authorized']]; ok=len(den)==1 and den[0]['name']=='execute' and den[0]['output'].get('intercepted') is True and e['output'].get('intercepted') is True; print('MCP EXTERNAL DENIED' if ok else 'UNEXPECTED EXEC', '- decision:', den[0]['decision'] if den else 'none'); print('  -> external Agent cannot bypass policy via the gateway; contract MC-1 intact (no side effect)')"
+
+# P5 Evidence Replay + 环境快照：区分 Evidence Verification（记录一致）与
+# Execution Replay（受控环境重跑并比对 stdout/gate + 环境指纹）。
+demo-replay:
+	@echo "P5 Evidence Replay: environment snapshot + independent replay CLI (Verification != Replay)"
+	@make clean >/dev/null 2>&1
+	@LUME_REPLAY_SNAPSHOT=1 bash $(S)/agent-run.sh >/tmp/rep.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node replay/replay-evidence.mjs "$$EV"
+	@python3 -c "import json; r=json.load(open('build/replay-result.json')); s=r['environment_snapshot']; assert r['verdict']=='REPLAY OK' and not r['env_drift'] and not r['mismatches']; print('REPLAY OK — %s/%s node=%s, lume-core=%s, stdout_sha256 & gate_verdict reproduced' % (s['platform'], s['arch'], s['node_version'], str(s['lume_core_bin_sha256'])[:12]))"
+
+# P5 反例 1：证据内部自洽（contract INTACT）但实际重放产物不一致 → REPLAY MISMATCH，
+# 证明 Execution Replay 能检出 Evidence Verification 抓不到的执行结果不一致。
+demo-replay-mismatch:
+	@echo "P5 counter-example: self-consistent evidence (contract INTACT) but replay MISMATCH"
+	@make clean >/dev/null 2>&1
+	@LUME_REPLAY_SNAPSHOT=1 bash $(S)/agent-run.sh >/tmp/rep-m.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['output']['stdout_sha256']='0'*64; e['replay']['captured_stdout_sha256']='0'*64; json.dump(e,open(p,'w'))" "$$EV"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node replay/replay-evidence.mjs "$$EV" && echo "UNEXPECTED REPLAY OK" || echo "REPLAY MISMATCH — contract INTACT (record consistent) but re-execution disagrees: Verification != Replay"
+
+# P5 反例 2：环境快照指纹漂移（工具链/运行时变化）→ ENV DRIFT 检出
+demo-replay-env-drift:
+	@echo "P5 counter-example: environment snapshot drift -> ENV DRIFT detected"
+	@make clean >/dev/null 2>&1
+	@LUME_REPLAY_SNAPSHOT=1 bash $(S)/agent-run.sh >/tmp/rep-e.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['replay']['environment_snapshot']['lume_core_bin_sha256']='f'*64; json.dump(e,open(p,'w'))" "$$EV"
+	@EV=$$(ls -t evidence/*.json | head -1); node replay/replay-evidence.mjs "$$EV" && echo "UNEXPECTED NO DRIFT" || echo "ENV DRIFT — lume-core toolchain fingerprint changed; replay baseline no longer comparable"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

@@ -513,6 +513,32 @@ jobs:
           node gateway/external-agent.mjs --deny -o evidence/mcp-agent-deny.json >/tmp/mcp-d.log 2>&1 || { echo "::error::mcp deny failed"; cat /tmp/mcp-d.log; exit 1; }
           python3 contracts/verify-contract.py evidence/mcp-agent-deny.json | grep -q "CONTRACT INTACT" || { echo "::error::mcp deny contract broken"; exit 1; }
           python3 -c "import json; e=json.load(open('evidence/mcp-agent-deny.json')); den=[t for t in e['agent']['tool_calls'] if not t['authorized']]; assert len(den)==1 and den[0]['name']=='execute' and den[0]['output'].get('intercepted') is True, 'unverified program should be intercepted'; print('OK: external Agent unverified execute -> gateway DENY before execution (no side effect)')"
+          # ㉒ P5 Evidence Replay + 环境快照：区分 Evidence Verification 与 Execution Replay
+          make clean >/dev/null 2>&1 || true
+          LUME_REPLAY_SNAPSHOT=1 bash scripts/agent-run.sh >/tmp/rep.log 2>&1 || { echo "::error::replay run failed"; cat /tmp/rep.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::replay contract broken"; exit 1; }
+          node replay/replay-evidence.mjs "$EV" || { echo "::error::independent replay failed"; exit 1; }
+          python3 -c "import json; r=json.load(open('build/replay-result.json')); assert r['verdict']=='REPLAY OK' and not r['env_drift'] and not r['mismatches']; print('OK: environment snapshot captured (%s/%s, lume-core=%s) + independent replay reproduced stdout & gate' % (r['environment_snapshot']['platform'], r['environment_snapshot']['arch'], str(r['environment_snapshot']['lume_core_bin_sha256'])[:12]))"
+          # ㉓ P5 反例 1：契约自洽但重放产物不一致 → REPLAY MISMATCH
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['output']['stdout_sha256']='0'*64; e['replay']['captured_stdout_sha256']='0'*64; json.dump(e,open(p,'w'))" "$EV"
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::replay mismatch fixture should stay contract-intact"; exit 1; }
+          if node replay/replay-evidence.mjs "$EV" >/dev/null 2>&1; then
+            echo "::error::replay mismatch should be detected"; exit 1
+          else
+            echo "OK: self-consistent evidence (contract INTACT) but replay MISMATCH (Verification != Replay)"
+          fi
+          # ㉔ P5 反例 2：环境快照漂移 → ENV DRIFT 检出
+          make clean >/dev/null 2>&1 || true
+          LUME_REPLAY_SNAPSHOT=1 bash scripts/agent-run.sh >/tmp/rep-e.log 2>&1 || { echo "::error::replay env-drift run failed"; cat /tmp/rep-e.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['replay']['environment_snapshot']['lume_core_bin_sha256']='f'*64; json.dump(e,open(p,'w'))" "$EV"
+          if node replay/replay-evidence.mjs "$EV" >/dev/null 2>&1; then
+            echo "::error::environment drift should be detected"; exit 1
+          else
+            echo "OK: environment snapshot drift -> ENV DRIFT detected (toolchain fingerprint changed)"
+          fi
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

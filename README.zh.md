@@ -422,6 +422,23 @@ CRL 文件；本深化让第三方通过 HTTP **在线**查询证书状态，并
 > 驱动模拟非 Lume 栈 Agent 协议行为，尚未接入真实 Claude Code / Codex 进程；
 > 容器 / WASI 沙箱与 Secret Isolation 属于后续 P4。
 
+## P5：Evidence Replay + 环境快照（`make demo-replay`）
+
+把「Evidence Verification」与「Execution Replay」正式拆成两层：
+
+- **环境快照**（`replay/env-snapshot.mjs`，`LUME_REPLAY_SNAPSHOT=1`）：采集 OS/架构、
+  Node/Python 版本、`lume-core` 二进制 sha256、数据源 sha256、程序 sha256，写入
+  `evidence.replay.environment_snapshot`；契约 **RP-1** 校验快照完整与基线自洽。
+- **独立重放 CLI**（`replay/replay-evidence.mjs <evidence.json>`）：从 evidence 取源码重跑
+  `lume-core` 与 `gate.sh`，逐字节比对 `stdout_sha256` / `gate_verdict` / `source_sha256`，
+  并核对环境快照指纹——输出 `REPLAY OK` / `REPLAY MISMATCH` / `ENV DRIFT`。
+- **反例 `make demo-replay-mismatch`**：证据内部自洽（**CONTRACT INTACT**）但重放产物不一致
+  → **REPLAY MISMATCH**——证明 Verification（重算记录哈希）≠ Replay（重新执行比对）。
+- **反例 `make demo-replay-env-drift`**：工具链指纹漂移 → **ENV DRIFT**，基线不可直接比较。
+
+> **诚实口径**：同环境同输入的受控参考重放，不保证跨机器/跨版本位级一致，
+> 不证明业务正确性；完整容器镜像 / 依赖封闭环境快照属后续工作。
+
 ## 状态
 
 **骨架已实现并端到端验证。** `make demo` 跑通 `planning → codegen → gate →
@@ -538,6 +555,13 @@ make demo-mcp
 
 # P3 反例：外部 Agent 请求未验证程序 → 网关执行前 DENY（无副作用）
 make demo-mcp-deny
+
+# P5：环境快照 + 独立 Execution Replay CLI
+make demo-replay
+
+# P5 反例：证据自洽但重放产物不一致 / 环境快照漂移
+make demo-replay-mismatch
+make demo-replay-env-drift
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain
