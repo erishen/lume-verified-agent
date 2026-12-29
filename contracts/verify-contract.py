@@ -303,6 +303,25 @@ def main(evf):
             "replay.stdout.baseline", "captured stdout_sha256 == evidence output.stdout_sha256")
         chk(rep.get("gate_verdict") == (e.get("chain") or {}).get("gate_verdict"),
             "replay.gate.baseline", "captured gate_verdict == chain.gate_verdict")
+    # SB-1 P4 沙箱隔离：环境/路径白名单 + 资源限制 + 密钥守卫自洽；
+    # allowed ↔ denied_attempts 为空；scan_secrets 必须 0 泄露 + opaque token。
+    sb = e.get("sandbox")
+    if sb:
+        iso = sb.get("isolation") or {}
+        chk(iso.get("level") == "native-restricted-worker", "sandbox.level",
+            "restricted worker isolation level recorded")
+        chk(bool(iso.get("path_allowlist")) and bool(iso.get("env_allowlist")) and
+            bool(iso.get("secret_guard")), "sandbox.boundaries",
+            "path/env allowlists + secret guard recorded")
+        chk(bool(sb.get("resource_limits", {}).get("cpu_seconds")) and
+            bool(sb.get("resource_limits", {}).get("wall_ms")), "sandbox.limits",
+            "CPU/wall resource limits recorded")
+        chk((sb.get("allowed") is True) == (not sb.get("denied_attempts")),
+            "sandbox.consistency", "allowed consistent with denied_attempts")
+        if sb.get("action") == "scan_secrets":
+            out = sb.get("output") or {}
+            chk(out.get("secret_vars_in_env") == [] and out.get("token_is_opaque") is True,
+                "sandbox.secret.isolation", "no host secret in worker env; only opaque capability token")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

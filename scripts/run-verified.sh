@@ -356,6 +356,9 @@ evidence = {
     "replay": ({"environment_snapshot": json.load(open(os.path.join(HERE, "build", "env-snapshot.json"))),
                 "captured_stdout_sha256": out_sha, "gate_verdict": m["gate"]["verdict"]}
                if os.path.exists(os.path.join(HERE, "build", "env-snapshot.json")) else None),
+    # P4 沙箱隔离审计：环境/路径白名单 + 资源限制 + 密钥守卫（build/sandbox-result.json）
+    "sandbox": (json.load(open(os.path.join(HERE, "build", "sandbox-result.json")))
+                if os.path.exists(os.path.join(HERE, "build", "sandbox-result.json")) else None),
     "events": events,                                 # 事件级 Evidence（演进点②）
     "agents": multi_agents,                            # 多 Agent 协作（演进点②扩展）
     "input": {"args": args},

@@ -439,6 +439,29 @@ CRL 文件；本深化让第三方通过 HTTP **在线**查询证书状态，并
 > **诚实口径**：同环境同输入的受控参考重放，不保证跨机器/跨版本位级一致，
 > 不证明业务正确性；完整容器镜像 / 依赖封闭环境快照属后续工作。
 
+## P4：沙箱隔离 + Secret Isolation（`make demo-sandbox`）
+
+把「工具在 Agent 同进程/同环境执行」升级为**受限执行边界**：
+
+- **受限 Worker**（`sandbox/sandbox-worker.mjs`，`LUME_SANDBOX=1`）：四道边界——
+  ① 环境白名单（只传 `PATH`/`LANG`，清除宿主 `*_KEY`/`*_TOKEN`/`*_SECRET`）；
+  ② 路径白名单（`data/`/`programs/`/`build/`，拒绝 `..` 逃逸）；
+  ③ 资源限制（`RLIMIT_CPU` / `RLIMIT_FSIZE` + 墙钟超时 + 输出上限）；
+  ④ **Secret Isolation**（`sandbox/secret-guard.mjs` 唯一读取明文密钥，
+  Worker 只收一次性不透明 capability token，签名委托守卫）。审计写入
+  `evidence.sandbox`，契约 **SB-1** 校验自洽。
+- **反例 `make demo-sandbox-deny`**：路径逃逸（`../../../../etc/passwd`）与 CPU 超限
+  （`cpu_loop`）→ **SANDBOX DENY** + 无副作用，SB-1 契约仍 INTACT；
+  `make demo-sandbox` 另演示宿主带 `LUME_SANDBOX_SECRET` / `OPENAI_API_KEY` 时
+  Worker 环境 **0 密钥泄露**、仅持 opaque token。
+- **生产容器配置**：`docker/Dockerfile.sandbox` + `docker/sandbox-run.sh`
+  （非 root、只读根、无网络 `--network none`、`--cap-drop ALL`、
+  `--memory 256m --cpus 1 --pids-limit 64`）。
+
+> **诚实口径**：CI 演示走无需 Docker daemon 的原生受限 Worker（可复现参考隔离，
+> 非内核级强隔离）；Docker/WASI 容器配置为生产路径参考，未在 CI 中执行容器；
+> 无硬件 TEE（L2b）仍不实现。
+
 ## 状态
 
 **骨架已实现并端到端验证。** `make demo` 跑通 `planning → codegen → gate →
@@ -562,6 +585,12 @@ make demo-replay
 # P5 反例：证据自洽但重放产物不一致 / 环境快照漂移
 make demo-replay-mismatch
 make demo-replay-env-drift
+
+# P4：沙箱隔离 + Secret Isolation（受限 Worker + 密钥守卫）
+make demo-sandbox
+
+# P4 反例：路径逃逸 / CPU 超限 → SANDBOX DENY
+make demo-sandbox-deny
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

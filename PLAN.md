@@ -120,6 +120,7 @@ agent.chain =
 | 授权深化 5（列级加密 + 解密授权） | `auth/col-crypto.mjs`（列级 AES-256-GCM 密钥守卫：`keygen` 每列独立密钥 `store/col-keys/<COL>.key` chmod 600；`seal` 敏感列 PRICES/UNITS 密文列 + PUBLIC 明文；`grant` 从已验证 read_data capability 派生列级解密授权；`unwrap` 只解密授权列、其余保持密文）+ `scripts/agent-run.sh`（`LUME_COL_ENCRYPT=1` 解析样例→seal→grant→unwrap）+ `run-verified.sh` （evidence 记录 `column_crypto`）+ `verify-contract.py` AU-7（decrypted_cols ⊆ role_cols、与 sealed_cols 不交、覆盖全部敏感列、policy DENY → 无解密）；**反例** `demo-col-crypto-deny`（viewer 请求敏感列 → policy DENY + 无解密钥 → 密文不可读）；`make demo-col-crypto` / `demo-col-crypto-deny` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | P3 真实外部 Agent 接入（MCP-like Tool Gateway） | `contracts/tool-call.schema.json`（统一 Tool Call Schema：JSON-RPC 2.0 `tools/list`/`tools/call` + 主体/工具/策略/数据绑定字段）+ `gateway/mcp-tool-gateway.mjs`（stdio JSON-RPC 网关：Schema 校验 → 复用 `policy-engine.sh` 执行前授权 → 受限工具宿主真实读/写/校验/执行；DENY 拦截无副作用；会话 JSONL 记录 input_sha256/output_sha256/decision）+ `gateway/external-agent.mjs`（非 Lume 栈 Agent 驱动 `stack=claude-code-like`，经 stdio MCP-like 协议完成 4 工具调用并导出契约一致 evidence）+ `verify-contract.py` MC-1（统一 Schema/网关 provider/decisions ↔ tool_calls/DENY 拦截自洽）；**反例** `demo-mcp-deny`（外部 Agent 请求执行未验证程序 → 网关 DENY + intercepted → 同一契约 INTACT）；`make demo-mcp` / `demo-mcp-deny` | `gateway/` + `contracts/` |
 | P5 Evidence Replay + 环境快照 | `replay/env-snapshot.mjs`（OS/架构/Node/Python 版本 + `lume-core` 二进制 sha256 + 数据源/程序 sha256，`LUME_REPLAY_SNAPSHOT=1` 写入 `evidence.replay.environment_snapshot`）+ `run-verified.sh`（记录 `captured_stdout_sha256` / `gate_verdict` 基线）+ `replay/replay-evidence.mjs`（独立重放 CLI：从 evidence 取源码重跑 `lume-core` + `gate.sh`，逐字节比对 stdout/gate/source + 环境指纹，输出 REPLAY OK / REPLAY MISMATCH / ENV DRIFT）+ `verify-contract.py` RP-1；**反例** `demo-replay-mismatch`（CONTRACT INTACT 但 REPLAY MISMATCH，Verification ≠ Replay）/ `demo-replay-env-drift`（ENV DRIFT）；`make demo-replay` | `replay/` + `scripts/` + `contracts/verify-contract.py` |
+| P4 沙箱隔离 + Secret Isolation | `sandbox/sandbox-worker.mjs`（四道边界：环境白名单 PATH/LANG 清除宿主 *KEY/*TOKEN/*SECRET；路径白名单 data/programs/build 拒绝 .. 逃逸；`RLIMIT_CPU`/`RLIMIT_FSIZE` + 墙钟超时 + 输出上限；Secret Isolation）+ `sandbox/secret-guard.mjs`（明文密钥只在守卫进程/store 读取，Worker 只收一次性 opaque capability token）+ `docker/Dockerfile.sandbox` / `docker/sandbox-run.sh`（生产容器配置：非 root/只读根/无网络/cap-drop ALL/资源限额）+ `verify-contract.py` SB-1；**反例** `demo-sandbox-deny`（路径逃逸 / CPU 超限 → SANDBOX DENY，无副作用）；`make demo-sandbox` / `demo-sandbox-deny` | `sandbox/` + `docker/` + `contracts/verify-contract.py` |
 | 身份认证深化 2（多级 CA + 证书吊销） | `auth/ca.mjs` 扩展（`keygen-int`（中间 CA 密钥对）+ `issue-ca`（根 CA 签发中间 CA 证书）+ `verify-chain`（根 → 中间 → Agent 多级验证，每级验签 + 过期 + **CRL 检查**）+ `revoke`（吊销证书写 `store/crl.json`）+ `verify-cert` 加 CRL 检查）+ `agent-auth-bind.mjs`（多级链：根 keygen → issue-ca → issue → verify-chain；`evidence.agent.authentication` 增 `trust_chain="ca-root->ca-int->agent"`/`intermediate_certificate`/`ca_root_public_key`）+ `verify-contract.py` AU-2 多级自洽（中间证书由根签发 + is_ca + 中间公钥 == Agent 证书签发者公钥）；**反例** `demo-ca-revoke`（吊销 → verify-chain/verify-cert REVOKED，全生命周期可追溯）；`make demo-ca-chain` / `demo-ca-revoke` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | 身份认证深化 3（OCSP 在线状态 + 短命证书） | `auth/ocsp.mjs`（HTTP 在线状态服务 `serve` + 客户端 `query` + 自包含 `check`（临时 HTTP 服务，异步 spawn 保证事件循环响应）+ `status`；状态源 `store/ocsp-status.json`）+ `auth/ca.mjs`（`issue --short-lived` 短命标记；`verify-cert`/`verify-chain --ocsp <url>` 在线状态检查，**fail-closed**；`revoke` 同步写 CRL + OCSP 状态源）+ `agent-auth-bind.mjs`（短命证书默认 300s `LUME_CERT_TTL` 可调，过期自动续签新 serial、身份公钥不变；binding 增 `ocsp_url`/`cert_short_lived`/`cert_remaining_secs`）+ `run-verified.sh` 透传 + `verify-contract.py` AU-5；**反例** `demo-ocsp-revoke`（吊销 → OCSP 在线 REVOKED → chain INVALID）；`make demo-ocsp` / `demo-ocsp-revoke` / `demo-short-cert` | `auth/` + `scripts/` + `contracts/verify-contract.py` |
 | Web 交互演示 | `server/demo_server.py` + `server/index.html`：7 阶段实时流水线 + 事件时间线 + 多 Agent DAG SVG | `server/` |
@@ -199,8 +200,7 @@ agent.chain =
   `make demo-mcp` / `demo-mcp-deny`（未验证程序 → 网关 DENY intercepted，契约仍 INTACT）。
   **诚实口径**：MCP-like 参考网关，非完整 MCP SDK/生产网关；尚未接入真实 Claude Code /
   Codex 进程；容器/WASI 沙箱与 Secret Isolation 属后续 P4。
-  待进一步：**真实 MCP SDK / Claude Code / Codex Tool Adapter**、**P4 容器/WASI 沙箱**、
-  **P6 生产级审计平台**。
+  待进一步：**真实 MCP SDK / Claude Code / Codex Tool Adapter**、**P6 生产级审计平台**。
 - **A16. P5 Evidence Replay + 环境快照**：**已实现**（见 §5）——`replay/env-snapshot.mjs`
   采集 OS/架构/Node/Python 版本、`lume-core` 二进制 sha256、数据源/程序 sha256 到
   `evidence.replay.environment_snapshot`（`LUME_REPLAY_SNAPSHOT=1`）；
@@ -210,7 +210,17 @@ agent.chain =
   `demo-replay-mismatch`（CONTRACT INTACT 但 REPLAY MISMATCH，证明 Verification ≠ Replay）/
   `demo-replay-env-drift`（ENV DRIFT）。
   **诚实口径**：同环境同输入受控参考重放，不保证跨机器/跨版本位级一致，不证明业务正确性；
-  完整容器镜像/依赖封闭快照属后续。待进一步：**容器化隔离重放环境**、**外部 API 响应快照**。
+  完整容器镜像/依赖封闭快照属后续。待进一步：**外部 API 响应快照**。
+- **A17. P4 沙箱隔离 + Secret Isolation**：**已实现**（见 §5）——`sandbox/sandbox-worker.mjs`
+  受限 Worker 四道边界（环境白名单 PATH/LANG 清除宿主 *KEY/*TOKEN/*SECRET；路径白名单
+  data/programs/build 拒绝 .. 逃逸；`RLIMIT_CPU`/`RLIMIT_FSIZE` + 墙钟超时 + 输出上限；
+  Secret Isolation）+ `sandbox/secret-guard.mjs`（明文密钥只在守卫进程/store，Worker 只持
+  一次性 opaque capability token）+ `docker/Dockerfile.sandbox` / `docker/sandbox-run.sh`
+  （生产容器配置：非 root/只读根/无网络/cap-drop ALL/资源限额）+ `verify-contract.py` SB-1；
+  `make demo-sandbox`（ALLOW + 0 宿主密钥泄露）/ `demo-sandbox-deny`（路径逃逸 / CPU 超限 →
+  SANDBOX DENY，无副作用）。
+  **诚实口径**：CI 走无需 Docker daemon 的原生受限 Worker（参考隔离，非内核级强隔离）；
+  Docker/WASI 配置为生产路径参考，未在 CI 执行容器；无硬件 TEE（L2b）不实现。
 - **A5. Agent 身份认证（Authentication 层）**：**已实现**（见 §5）——身份密钥（Ed25519，
   私钥 chmod 600）+ **短期执行凭证**（签名 {agent_id, task, capabilities[], issued_at,
   expires_at, nonce}，`LUME_AUTH_TTL` 默认 300s）+ **tool-level capability**（`<permission>:<scope>`），

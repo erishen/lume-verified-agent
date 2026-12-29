@@ -40,6 +40,8 @@
 #   make demo-replay       # P5: environment snapshot + independent Execution Replay CLI
 #   make demo-replay-mismatch  # P5 counter-example: contract INTACT but replay MISMATCH
 #   make demo-replay-env-drift # P5 counter-example: environment snapshot drift
+#   make demo-sandbox      # P4: restricted worker + path/env allowlists + secret guard
+#   make demo-sandbox-deny # P4 counter-examples: path escape + resource limit exceeded
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -52,7 +54,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -529,6 +531,34 @@ demo-replay-env-drift:
 	@LUME_REPLAY_SNAPSHOT=1 bash $(S)/agent-run.sh >/tmp/rep-e.log 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['replay']['environment_snapshot']['lume_core_bin_sha256']='f'*64; json.dump(e,open(p,'w'))" "$$EV"
 	@EV=$$(ls -t evidence/*.json | head -1); node replay/replay-evidence.mjs "$$EV" && echo "UNEXPECTED NO DRIFT" || echo "ENV DRIFT — lume-core toolchain fingerprint changed; replay baseline no longer comparable"
+
+# P4 沙箱隔离 + Secret Isolation：受限 Worker（环境/路径白名单 + RLIMIT_CPU/FSIZE +
+# 墙钟超时 + 密钥守卫 opaque token），生产容器配置见 docker/Dockerfile.sandbox。
+demo-sandbox:
+	@echo "P4 sandbox isolation: restricted worker + env/path allowlists + secret guard (SB-1)"
+	@make clean >/dev/null 2>&1
+	@LUME_SANDBOX=1 bash $(S)/agent-run.sh >/tmp/sb.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; sb=json.load(open('$$EV'))['sandbox']; ok=sb['allowed'] and not sb['denied_attempts']; print('SANDBOX ALLOW' if ok else 'SANDBOX FAIL', '- level=%s env=%s paths=%s' % (sb['isolation']['level'], sb['isolation']['env_allowlist'], sb['isolation']['path_allowlist']))"
+	@echo "--- secret isolation (host has *_SECRET / *_KEY env) ---"
+	@make clean >/dev/null 2>&1
+	@LUME_SANDBOX=1 LUME_SANDBOX_DENY=secret LUME_SANDBOX_SECRET="host-secret" OPENAI_API_KEY="sk-host" bash $(S)/agent-run.sh >/tmp/sb-s.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; sb=json.load(open('$$EV'))['sandbox']; o=sb['output']; ok=sb['allowed'] and o.get('secret_vars_in_env')==[] and o.get('token_is_opaque') is True; print('SECRET ISOLATION OK' if ok else 'SECRET LEAK', '- host *KEY/*SECRET vars in worker env:', o.get('secret_vars_in_env'), '| opaque capability token:', o.get('token_is_opaque'))"
+
+# P4 反例：路径逃逸（../../etc/passwd）与资源超限（cpu_loop）→ SANDBOX DENY
+# 无副作用，SB-1 契约仍 INTACT。
+demo-sandbox-deny:
+	@echo "P4 counter-examples: path escape + CPU resource limit -> SANDBOX DENY"
+	@make clean >/dev/null 2>&1
+	@LUME_SANDBOX=1 LUME_SANDBOX_DENY=path bash $(S)/agent-run.sh >/tmp/sb-p.log 2>&1 || true
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; sb=json.load(open('$$EV'))['sandbox']; ok=(not sb['allowed']) and any('path outside allowlist' in d for d in sb['denied_attempts']); print('PATH ESCAPE DENIED' if ok else 'UNEXPECTED ALLOW', '-', sb['denied_attempts'])"
+	@echo "--- CPU resource limit ---"
+	@make clean >/dev/null 2>&1
+	@LUME_SANDBOX=1 LUME_SANDBOX_DENY=resource bash $(S)/agent-run.sh >/tmp/sb-r.log 2>&1 || true
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; sb=json.load(open('$$EV'))['sandbox']; ok=(not sb['allowed']) and any('resource limit exceeded' in d for d in sb['denied_attempts']); print('RESOURCE LIMIT DENIED' if ok else 'UNEXPECTED ALLOW', '-', sb['denied_attempts'])"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

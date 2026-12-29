@@ -542,6 +542,31 @@ Separates **Evidence Verification** from **Execution Replay** as two distinct la
 > bit-level equivalence across machines/versions, and no proof of business correctness;
 > full container image / sealed dependency snapshots remain later work.
 
+## P4: sandbox isolation + secret isolation (`make demo-sandbox`)
+
+Upgrades "tools running in the Agent's own process/environment" to a **restricted
+execution boundary**:
+
+- **Restricted worker** (`sandbox/sandbox-worker.mjs`, `LUME_SANDBOX=1`): four boundaries —
+  ① environment allowlist (only `PATH`/`LANG`; host `*_KEY`/`*_TOKEN`/`*_SECRET` cleared);
+  ② path allowlist (`data/` / `programs/` / `build/`; `..` escapes refused);
+  ③ resource limits (`RLIMIT_CPU` / `RLIMIT_FSIZE` + wall-clock timeout + output cap);
+  ④ **Secret Isolation** (`sandbox/secret-guard.mjs` is the sole reader of plaintext keys;
+  the worker holds only a one-time opaque capability token and delegates signing).
+  Audit lands in `evidence.sandbox`, with contract **SB-1** self-consistency checks.
+- **Counter-example `make demo-sandbox-deny`**: path escape (`../../../../etc/passwd`) and
+  CPU overrun (`cpu_loop`) → **SANDBOX DENY** with no side effect, contract SB-1 INTACT;
+  `make demo-sandbox` also demonstrates 0 host secret vars in the worker env (even with
+  `LUME_SANDBOX_SECRET` / `OPENAI_API_KEY` set in the host), only an opaque token.
+- **Production container config**: `docker/Dockerfile.sandbox` + `docker/sandbox-run.sh`
+  (non-root, read-only root, `--network none`, `--cap-drop ALL`,
+  `--memory 256m --cpus 1 --pids-limit 64`).
+
+> **Honest scope**: CI exercises a native restricted worker requiring no Docker daemon
+> (reproducible reference isolation, not kernel-level strong isolation); Docker/WASI
+> configs are production-path references and are not executed in CI; no hardware TEE
+> (L2b) is implemented.
+
 ## Status
 
 **Implemented and verified end-to-end.** `make demo` runs
@@ -672,6 +697,12 @@ make demo-replay
 # P5 counter-examples: self-consistent evidence but replay mismatch / environment drift
 make demo-replay-mismatch
 make demo-replay-env-drift
+
+# P4: sandbox isolation + secret isolation (restricted worker + secret guard)
+make demo-sandbox
+
+# P4 counter-examples: path escape / CPU overrun -> SANDBOX DENY
+make demo-sandbox-deny
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

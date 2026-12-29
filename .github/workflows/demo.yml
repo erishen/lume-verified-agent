@@ -539,6 +539,25 @@ jobs:
           else
             echo "OK: environment snapshot drift -> ENV DRIFT detected (toolchain fingerprint changed)"
           fi
+          # ㉕ P4 沙箱隔离 + Secret Isolation：环境/路径白名单 + 资源限制 + opaque token
+          make clean >/dev/null 2>&1 || true
+          LUME_SANDBOX=1 bash scripts/agent-run.sh >/tmp/sb.log 2>&1 || { echo "::error::sandbox run failed"; cat /tmp/sb.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::sandbox contract broken"; exit 1; }
+          python3 -c "import json; sb=json.load(open('$EV'))['sandbox']; assert sb['allowed'] and not sb['denied_attempts'] and sb['isolation']['env_allowlist']==['PATH','LANG'], 'sandbox allow should pass'; print('OK: restricted worker sandbox (env/path allowlists + CPU/wall limits)')"
+          make clean >/dev/null 2>&1 || true
+          LUME_SANDBOX=1 LUME_SANDBOX_DENY=secret LUME_SANDBOX_SECRET="host-secret" OPENAI_API_KEY="sk-host" bash scripts/agent-run.sh >/tmp/sb-s.log 2>&1 || { echo "::error::secret isolation run failed"; cat /tmp/sb-s.log; exit 1; }
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json; sb=json.load(open('$EV'))['sandbox']; o=sb['output']; assert o['secret_vars_in_env']==[] and o['token_is_opaque'] is True, 'host secrets must not enter worker env'; print('OK: secret isolation (0 host *KEY/*SECRET vars in worker, opaque capability token only)')"
+          # ㉖ P4 反例：路径逃逸 / CPU 超限 → SANDBOX DENY（SB-1 契约仍 INTACT）
+          make clean >/dev/null 2>&1 || true
+          LUME_SANDBOX=1 LUME_SANDBOX_DENY=path bash scripts/agent-run.sh >/tmp/sb-p.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json; sb=json.load(open('$EV'))['sandbox']; assert not sb['allowed'] and any('path outside allowlist' in d for d in sb['denied_attempts']), 'path escape should be denied'; print('OK: path escape -> SANDBOX DENY (path allowlist enforced)')"
+          make clean >/dev/null 2>&1 || true
+          LUME_SANDBOX=1 LUME_SANDBOX_DENY=resource bash scripts/agent-run.sh >/tmp/sb-r.log 2>&1 || true
+          EV=$(ls -t evidence/*.json | head -1)
+          python3 -c "import json; sb=json.load(open('$EV'))['sandbox']; assert not sb['allowed'] and any('resource limit exceeded' in d for d in sb['denied_attempts']), 'cpu hog should be denied'; print('OK: CPU resource limit -> SANDBOX DENY (RLIMIT_CPU/wall timeout enforced)')"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

@@ -1,0 +1,12 @@
+# docker/Dockerfile.sandbox — P4 生产级容器隔离参考配置（CI 不执行容器，见 README 诚实口径）
+FROM python:3.12-slim
+
+# 非 root、最小权限
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin sandbox \
+    && mkdir -p /work/data /work/programs /work/build \
+    && chown -R sandbox:sandbox /work
+USER sandbox
+WORKDIR /work
+
+# 容器入口：在受限环境中执行给定程序（无网络、只读根、资源限额由 sandbox-run.sh 施加）
+ENTRYPOINT ["python3"]

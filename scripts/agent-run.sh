@@ -246,6 +246,23 @@ print("  enforcement:", "all allowed" if not denied else
           len(denied), ", ".join("%s(%s)" % (d["tool"], d["decision"].split(":", 1)[-1][:40]) for d in denied)))
 PY
 
+echo "== ②c sandbox isolation (P4: restricted worker + secret guard) =="
+if [ "${LUME_SANDBOX:-0}" = "1" ]; then
+  SB_DENY="${LUME_SANDBOX_DENY:-}"
+  if [ "$SB_DENY" = "path" ]; then
+    SB_REQ='{"tool":"read_data","action":"read","path":"../../../../etc/passwd"}'
+  elif [ "$SB_DENY" = "secret" ]; then
+    SB_REQ='{"tool":"inspect_env","action":"scan_secrets"}'
+  elif [ "$SB_DENY" = "resource" ]; then
+    SB_REQ='{"tool":"compute","action":"cpu_loop"}'
+  else
+    SB_REQ='{"tool":"read_data","action":"read","path":"data/sample.lume"}'
+  fi
+  printf '%s\n' "$SB_REQ" > "$HERE/build/sandbox-request.json"
+  node "$HERE/sandbox/sandbox-worker.mjs" --request "$HERE/build/sandbox-request.json" \
+    -o "$HERE/build/sandbox-result.json" >/dev/null 2>&1 || true
+fi
+
 echo "== ③ build (manifest) =="
 bash "$S/build-manifest.sh" "$PROG" || exit 1
 
