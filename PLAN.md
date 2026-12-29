@@ -263,6 +263,9 @@ agent.chain =
   `oracle-client.mjs`，`make demo-attest-remote`——接口形态可替换为跨机器 / TEE；
   **TEE 方案 B 已设计细化**（`docs/design-p2.md` §3.2.1：硬件选型 SGX/TDX/SEV-SNP/CCA/
   Nitro Enclave + 远程证明流程 + non-exportable 私钥 + 度量绑定 + 防重放），无硬件不实现。
+  **概念分层**：**Evidence Verification**（记录一致，已实现）≠ **Execution Replay**（受控环境
+  重放 + 环境/外部响应快照，后续 P5）≠ **Execution Attestation**（**L2a 独立签名预言机已实现**，
+  证明签名方背书，**L2b TEE Remote Attestation 无硬件未实现**）。
 - **E. 跨语言**：链条不变量与 `/evidence` 范式**与语言无关**；跨 Python/TS/Rust 或
   Claude Code/Codex 需各自实现验证 gate + 执行环境 + 证据采集适配器（非直接复用 Lume 验证）。
   **契约 + 参考 adapter 已实现**（见 §5）：`contracts/evidence.schema.json` +

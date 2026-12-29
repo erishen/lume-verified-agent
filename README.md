@@ -480,6 +480,14 @@ store, without a blockchain):
 > proof of business correctness. The chain is a **sha256 recompute** (not a
 > signature): a tamperer who can rewrite both source and manifest could forge
 > it — tamper-evident, not tamper-proof.
+>
+> **Three distinct layers**: **Evidence Verification** (record consistency,
+> implemented) ≠ **Execution Replay** (re-run in a controlled environment and
+> compare model version / prompt / third-party responses / environment snapshot,
+> later P5) ≠ **Execution Attestation** (L2a independent signing oracle
+> implemented; L2b TEE Remote Attestation not implemented without hardware).
+> L2a proves the signer's endorsement of a given evidence, not that the events
+> occurred in trusted hardware.
 
 > **Dependency.** Reuses the sibling repos `lume-core` (verification gate) and
 > `lume-verified-exec` (chain pattern); the LLM step is **optional** (`make

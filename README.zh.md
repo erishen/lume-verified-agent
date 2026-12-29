@@ -391,6 +391,12 @@ CRL 文件；本深化让第三方通过 HTTP **在线**查询证书状态，并
 > （interp / IR-text / libLLVM）stdout 两两一致 + fuzz 巡逻 + `//@semantic` 静态结构核对。
 > **不是**业务正确性证明。链条是 **sha256 重算**（非签名）：能同时改写源码与清单的
 > 篡改者可以伪造链——tamper-evident，非 tamper-proof。
+>
+> **三层界限不要混淆**：**Evidence Verification**（记录与产物一致，已实现）≠
+> **Execution Replay**（受控环境重放并比对模型版本 / Prompt / 第三方响应 / 环境快照，
+> 属后续 P5）≠ **Execution Attestation**（L2a 独立签名预言机已实现；
+> L2b TEE Remote Attestation 无硬件未实现）。L2a 证明签名方对某份 evidence 的背书，
+> 不证明事件发生在可信硬件中。
 
 > **依赖。** 复用兄弟仓 `lume-core`（验证门）与 `lume-verified-exec`（链条范式）；LLM
 > 生成步骤**可选**（`make demo` 脚本回放无需 LLM）。
