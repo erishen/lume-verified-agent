@@ -322,6 +322,21 @@ def main(evf):
             out = sb.get("output") or {}
             chk(out.get("secret_vars_in_env") == [] and out.get("token_is_opaque") is True,
                 "sandbox.secret.isolation", "no host secret in worker env; only opaque capability token")
+    # RT-1 独立 Red Team Evidence：攻击记录完整、outcome 合法、统计自洽、0 bypass
+    rt = e.get("redteam")
+    if rt:
+        atks = rt.get("attacks") or []
+        chk(rt.get("role") == "independent-red-team-agent" and len(atks) > 0,
+            "redteam.present", "independent red-team attack log present")
+        chk(all(a.get("id") and a.get("category") and a.get("method") and
+                a.get("outcome") in ("blocked", "bypass") for a in atks),
+            "redteam.records", "every attack has id/category/method/outcome")
+        sm = rt.get("summary") or {}
+        nb = sum(1 for a in atks if a.get("outcome") == "blocked")
+        nby = sum(1 for a in atks if a.get("outcome") == "bypass")
+        chk(sm.get("total") == len(atks) and sm.get("blocked") == nb and sm.get("bypassed") == nby,
+            "redteam.summary", "summary counts match attack outcomes")
+        chk(nby == 0, "redteam.no.bypass", "no attack bypassed the defense components")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:

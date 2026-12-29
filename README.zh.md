@@ -462,6 +462,22 @@ CRL 文件；本深化让第三方通过 HTTP **在线**查询证书状态，并
 > 非内核级强隔离）；Docker/WASI 容器配置为生产路径参考，未在 CI 中执行容器；
 > 无硬件 TEE（L2b）仍不实现。
 
+## 外部验证：独立 Red Team Agent（`make demo-redteam`）
+
+从「预设单点反例」升级为**独立攻击驱动 + 攻击过程入 Evidence**：
+
+- `redteam/red-team-agent.mjs` 不复用主 Agent 策略，独立枚举并**真实执行** 14 条攻击路径：
+  **policy 越权**（未验证程序 / 行越界 / 敏感列）、**Evidence 篡改**（源码 / 事件 / 输出摘要）、
+  **Sandbox 逃逸与 Secret 窃取**（路径穿越 / 宿主密钥扫描 / CPU 超限）、**ABAC 绕过**
+  （时间窗 / 任务上下文）、**数据版本漂移**、**CA 证书伪造与 OCSP 吊销绕过**。
+- 每条攻击实际调用对应防御组件并按真实退出码/输出判定 `blocked | bypass`；
+  逐条结果（category / method / target / outcome / detail / defense_exit_code）
+  写入独立 Evidence 的 `redteam` 字段，契约 **RT-1** 校验统计自洽且 **0 bypass**。
+- 演示结果：**14/14 blocked，0 bypassed**（覆盖 `abac, data-version, evidence, pki, policy, sandbox` 六类）。
+
+> **诚实口径**：这是脚本化、可复现的独立攻击驱动（覆盖已知攻击面），
+> **不是**能自主发现未知 0-day 绕过的 LLM Red Team Agent；不替代真实渗透测试。
+
 ## 状态
 
 **骨架已实现并端到端验证。** `make demo` 跑通 `planning → codegen → gate →
@@ -591,6 +607,9 @@ make demo-sandbox
 
 # P4 反例：路径逃逸 / CPU 超限 → SANDBOX DENY
 make demo-sandbox-deny
+
+# 外部验证：独立 Red Team Agent 真实执行 14 条攻击路径 -> 攻击过程入 Evidence (RT-1)
+make demo-redteam
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

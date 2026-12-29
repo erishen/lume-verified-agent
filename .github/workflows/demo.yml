@@ -558,6 +558,14 @@ jobs:
           LUME_SANDBOX=1 LUME_SANDBOX_DENY=resource bash scripts/agent-run.sh >/tmp/sb-r.log 2>&1 || true
           EV=$(ls -t evidence/*.json | head -1)
           python3 -c "import json; sb=json.load(open('$EV'))['sandbox']; assert not sb['allowed'] and any('resource limit exceeded' in d for d in sb['denied_attempts']), 'cpu hog should be denied'; print('OK: CPU resource limit -> SANDBOX DENY (RLIMIT_CPU/wall timeout enforced)')"
+          # ㉗ 外部验证：独立 Red Team Agent 自动枚举并真实执行攻击路径，攻击过程入 Evidence (RT-1)
+          make clean >/dev/null 2>&1 || true
+          rm -f store/crl.json store/ocsp-status.json
+          LUME_REPLAY_SNAPSHOT=1 LUME_SANDBOX=1 bash scripts/agent-run.sh >/tmp/rt-base.log 2>&1 || { echo "::error::redteam baseline failed"; cat /tmp/rt-base.log; exit 1; }
+          BASE=$(ls -t evidence/*.json | head -1)
+          node redteam/red-team-agent.mjs --baseline "$BASE" -o evidence/redteam.json || { echo "::error::redteam found a bypass"; exit 1; }
+          python3 contracts/verify-contract.py evidence/redteam.json | grep -q "CONTRACT INTACT" || { echo "::error::redteam contract broken"; exit 1; }
+          python3 -c "import json; s=json.load(open('evidence/redteam.json'))['redteam']['summary']; assert s['bypassed']==0 and s['blocked']==s['total'] and s['total']>=14, 'redteam should block all known attacks'; print('OK: independent Red Team Agent (%d/%d blocked, 0 bypassed across %s, RT-1 intact)' % (s['blocked'], s['total'], ', '.join(s['categories'])))"
 
       - name: Trust root — append-only event log + read-only evidence store + trusted timestamp + key rotation
         run: |

@@ -567,6 +567,28 @@ execution boundary**:
 > configs are production-path references and are not executed in CI; no hardware TEE
 > (L2b) is implemented.
 
+## External validation: independent Red Team Agent (`make demo-redteam`)
+
+Upgrades from preset single-point counter-examples to an **independent attack driver +
+attack log inside Evidence**:
+
+- `redteam/red-team-agent.mjs` does not reuse the main Agent's policy; it independently
+  enumerates and **actually executes** 14 attack paths: **policy bypass** (unverified
+  program / row overreach / sensitive column), **Evidence tampering** (source / event /
+  output digest), **Sandbox escape & secret exfiltration** (path traversal / host key
+  scan / CPU overrun), **ABAC bypass** (time window / task context), **data-version
+  drift**, and **CA certificate forgery + OCSP revoked-cert bypass**.
+- Each attack invokes the real defense component and judges `blocked | bypass` from the
+  actual exit code / output; every result (category / method / target / outcome / detail /
+  defense_exit_code) is written into the independent Evidence's `redteam` field, with
+  contract **RT-1** verifying count consistency and **0 bypass**.
+- Demonstrated result: **14/14 blocked, 0 bypassed** across `abac, data-version, evidence,
+  pki, policy, sandbox`.
+
+> **Honest scope**: a scripted, reproducible attack driver covering the known attack
+> surface — **not** an autonomous LLM Red Team Agent discovering unknown 0-days; no
+> substitute for a real penetration test.
+
 ## Status
 
 **Implemented and verified end-to-end.** `make demo` runs
@@ -703,6 +725,9 @@ make demo-sandbox
 
 # P4 counter-examples: path escape / CPU overrun -> SANDBOX DENY
 make demo-sandbox-deny
+
+# External validation: independent Red Team Agent executes 14 attacks -> Evidence (RT-1)
+make demo-redteam
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

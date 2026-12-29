@@ -42,6 +42,7 @@
 #   make demo-replay-env-drift # P5 counter-example: environment snapshot drift
 #   make demo-sandbox      # P4: restricted worker + path/env allowlists + secret guard
 #   make demo-sandbox-deny # P4 counter-examples: path escape + resource limit exceeded
+#   make demo-redteam      # External validation: independent Red Team Agent -> attack log in Evidence (RT-1)
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -54,7 +55,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-redteam demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -559,6 +560,19 @@ demo-sandbox-deny:
 	@LUME_SANDBOX=1 LUME_SANDBOX_DENY=resource bash $(S)/agent-run.sh >/tmp/sb-r.log 2>&1 || true
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; sb=json.load(open('$$EV'))['sandbox']; ok=(not sb['allowed']) and any('resource limit exceeded' in d for d in sb['denied_attempts']); print('RESOURCE LIMIT DENIED' if ok else 'UNEXPECTED ALLOW', '-', sb['denied_attempts'])"
+
+# 独立攻击测试（评审外部验证建议）：redteam/red-team-agent.mjs 独立枚举并真实执行
+# 14 条攻击路径（policy 越权 / Evidence 篡改 / Sandbox 逃逸与 Secret 窃取 /
+# ABAC 绕过 / 数据版本漂移 / CA-OCSP 吊销绕过），把逐条结果写入独立 Evidence
+# （redteam 字段），契约 RT-1 校验统计自洽且 0 bypass。
+demo-redteam:
+	@echo "External validation: independent Red Team Agent -> real attacks -> Evidence (RT-1)"
+	@make clean >/dev/null 2>&1
+	@rm -f store/crl.json store/ocsp-status.json
+	@LUME_REPLAY_SNAPSHOT=1 LUME_SANDBOX=1 bash $(S)/agent-run.sh >/tmp/rt-base.log 2>&1
+	@BASE=$$(ls -t evidence/*.json | head -1); node redteam/red-team-agent.mjs --baseline "$$BASE" -o evidence/redteam.json
+	@python3 contracts/verify-contract.py evidence/redteam.json | tail -1
+	@python3 -c "import json; e=json.load(open('evidence/redteam.json')); s=e['redteam']['summary']; assert s['bypassed']==0 and s['blocked']==s['total'] and s['total']>=14; print('RED TEAM VERIFIED — %d/%d blocked, %d bypassed across %s' % (s['blocked'], s['total'], s['bypassed'], ', '.join(s['categories'])))"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence
