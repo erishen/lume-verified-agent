@@ -35,6 +35,8 @@
 #   make demo-abac-deny     # Authorization deep-dive 6 counter-example: ABAC denies (time window / task / sensitivity)
 #   make demo-col-crypto    # Authorization deep-dive 8: column-level AES-256-GCM encryption + decrypt grant
 #   make demo-col-crypto-deny   # Authorization deep-dive 8 counter-example: unauthorized column stays sealed
+#   make demo-mcp          # P3: external (non-Lume) Agent via MCP-like Tool Gateway -> contract-consistent evidence
+#   make demo-mcp-deny     # P3 counter-example: external Agent requests unverified program -> gateway DENY
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
 #   make demo-key-rotate    # Key rotation/revocation: rotated/revoked key signatures rejected
@@ -47,7 +49,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -477,6 +479,25 @@ demo-col-crypto-deny:
 	@LUME_COL_ENCRYPT=1 LUME_AGENT_ROLE=viewer LUME_READ_SENSITIVE=1 bash $(S)/agent-run.sh >/tmp/cc-d.log 2>&1 || true
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=[x for x in e['enforcement']['decisions'] if x['tool']=='read_data'][0]; cc=e['column_crypto']; g=json.load(open('build/col-grant.json')); ok='DENY' in d['decision'] and not d['authorized'] and g['allowed_decrypt_cols']==[] and cc['decrypted_cols']==[] and cc['sealed_cols']==['PRICES','UNITS']; print('COLUMN CRYPTO DENIED' if ok else 'UNEXPECTED DECRYPT', '- policy:', d['decision'][:55]); print('  no decrypt grant -> PRICES/UNITS remain ciphertext (defense in depth: policy DENY + key isolation)')"
+
+# P3 真实 Agent 接入：非 Lume 栈外部 Agent（claude-code-like）经 MCP-like JSON-RPC 2.0
+# Tool Gateway + 统一 Tool Call Schema（contracts/tool-call.schema.json）调用真实工具；
+# 网关执行前复用 policy-engine 授权，输出契约一致 evidence（verify-contract MC-1）。
+demo-mcp:
+	@echo "P3 external Agent onboarding: non-Lume Agent -> MCP-like Tool Gateway -> unified tool calls -> contract-consistent evidence"
+	@make clean >/dev/null 2>&1
+	@node gateway/external-agent.mjs -o evidence/mcp-agent.json >/tmp/mcp.log 2>&1
+	@python3 contracts/verify-contract.py evidence/mcp-agent.json | tail -1
+	@python3 -c "import json; e=json.load(open('evidence/mcp-agent.json')); tcs=e['agent']['tool_calls']; d=e['enforcement']['decisions']; ok=len(tcs)==4 and all(t['authorized'] for t in tcs) and all(d['authorized'] for d in d) and e['runtime']['kind']=='mcp-gateway' and e['runtime']['schema']=='lume-unified-tool-call/1' and e['agent']['stack']=='claude-code-like'; print('MCP ONBOARDING OK' if ok else 'MCP ONBOARDING FAIL', '- stack=%s, tools=%s, all authorized via gateway' % (e['agent']['stack'], [t['name'] for t in tcs])); print('  evidence: runtime.kind=mcp-gateway, transport=jsonrpc-2.0-stdio, contract MC-1 intact')"
+
+# P3 反例：外部 Agent 请求执行未验证程序（programs/evil.lume）→ 网关 policy DENY
+# → 执行前拦截无副作用，evidence 记录 denial 且同一契约仍 INTACT。
+demo-mcp-deny:
+	@echo "P3 counter-example: external Agent requests unverified program -> MCP gateway DENY before execution"
+	@make clean >/dev/null 2>&1
+	@node gateway/external-agent.mjs --deny -o evidence/mcp-agent-deny.json >/tmp/mcp-d.log 2>&1
+	@python3 contracts/verify-contract.py evidence/mcp-agent-deny.json | tail -1
+	@python3 -c "import json; e=json.load(open('evidence/mcp-agent-deny.json')); tcs=e['agent']['tool_calls']; den=[t for t in tcs if not t['authorized']]; ok=len(den)==1 and den[0]['name']=='execute' and den[0]['output'].get('intercepted') is True and e['output'].get('intercepted') is True; print('MCP EXTERNAL DENIED' if ok else 'UNEXPECTED EXEC', '- decision:', den[0]['decision'] if den else 'none'); print('  -> external Agent cannot bypass policy via the gateway; contract MC-1 intact (no side effect)')"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

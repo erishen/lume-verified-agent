@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://erishen.cn/lume-verified-agent/contracts/tool-call.schema.json",
+  "title": "lume-unified-tool-call/1",
+  "description": "Unified tool-call schema (MCP-like JSON-RPC 2.0) shared by external Agents and the evidence contract. Authorization is decided by policy-engine before any tool runs.",
+  "type": "object",
+  "required": ["jsonrpc", "id", "method", "params"],
+  "properties": {
+    "jsonrpc": { "const": "2.0" },
+    "id": { "type": ["string", "integer"] },
+    "method": { "enum": ["tools/list", "tools/call"] },
+    "params": {
+      "type": "object",
+      "properties": {
+        "agent_id": { "type": "string" },
+        "stack": { "type": "string", "description": "external Agent stack identifier (e.g. claude-code-like, codex-like)" },
+        "policy": { "type": "string" },
+        "name": { "enum": ["read_data", "generate_program", "machine_verify", "execute"] },
+        "scope": { "type": "string" },
+        "permission": { "enum": ["read", "write", "verify", "exec"] },
+        "input": { "type": "object" },
+        "allowed_cols": { "type": "array", "items": { "type": "string" } },
+        "data_range": { "type": "string" },
+        "data_max_rows": { "type": "integer" },
+        "auth_data_binding": { "type": "string" },
+        "current_data_binding": { "type": "string" },
+        "verified_program": { "type": "string" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "method": { "const": "tools/call" } } },
+      "then": {
+        "properties": {
+          "params": {
+            "required": ["agent_id", "name", "scope", "permission", "input"]
+          }
+        }
+      }
+    }
+  ]
+}

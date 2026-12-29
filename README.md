@@ -485,6 +485,33 @@ store, without a blockchain):
 > `lume-verified-exec` (chain pattern); the LLM step is **optional** (`make
 > demo` scripted replay needs no LLM).
 
+## P3: real external Agent onboarding (`make demo-mcp`)
+
+Advances from "an in-Lume reference implementation" to **infrastructure reusable by
+non-Lume Agents**:
+
+- **Unified Tool Call Schema** (`contracts/tool-call.schema.json`): a JSON-RPC 2.0 tool
+  contract defining `tools/list` / `tools/call` plus subject/tool/policy/data-binding
+  fields, aligned with the evidence contract.
+- **MCP-like Tool Gateway** (`gateway/mcp-tool-gateway.mjs`, stdio transport): the external
+  Agent never touches Lume internal scripts — the gateway validates against the unified
+  Schema, reuses `policy-engine.sh` for **pre-execution authorization**, and only runs the
+  real tool host on ALLOW; DENY intercepts with no side effect. Each call records
+  `input_sha256` / `output_sha256` / `decision` into a session JSONL.
+- **External Agent driver** (`gateway/external-agent.mjs`, `stack=claude-code-like`): acts
+  as an MCP client over stdio, completes `read_data → generate_program → machine_verify →
+  execute`, and exports **contract-consistent evidence** (`runtime.kind="mcp-gateway"`),
+  independently checked by `contracts/verify-contract.py` **MC-1** (unified schema,
+  gateway provider, decisions ↔ tool_calls correspondence, DENY interception).
+- **Counter-example `make demo-mcp-deny`**: the external Agent requests execution of an
+  unverified program (`programs/evil.lume`) → gateway **DENY** before execution +
+  `intercepted: true` → no side effect, same contract INTACT.
+
+> **Honest scope**: this is an **MCP-like JSON-RPC reference gateway** (stdio), not a full
+> MCP SDK / production gateway; the driver emulates a non-Lume Agent's protocol behavior
+> and has not yet attached a real Claude Code / Codex process; container / WASI sandboxing
+> and secret isolation belong to later P4 work.
+
 ## Status
 
 **Implemented and verified end-to-end.** `make demo` runs
@@ -602,6 +629,12 @@ make demo-col-crypto
 
 # Authorization deep-dive 5 counter-example: unauthorized sensitive column stays sealed
 make demo-col-crypto-deny
+
+# P3: external non-Lume Agent via MCP-like Tool Gateway -> contract-consistent evidence
+make demo-mcp
+
+# P3 counter-example: external Agent requests unverified program -> gateway DENY
+make demo-mcp-deny
 
 # Authentication deep-dive 2: multi-level CA trust chain (root -> intermediate -> agent)
 make demo-ca-chain

@@ -395,6 +395,27 @@ CRL 文件；本深化让第三方通过 HTTP **在线**查询证书状态，并
 > **依赖。** 复用兄弟仓 `lume-core`（验证门）与 `lume-verified-exec`（链条范式）；LLM
 > 生成步骤**可选**（`make demo` 脚本回放无需 LLM）。
 
+## P3：真实外部 Agent 接入（`make demo-mcp`）
+
+把「Lume 生态内的参考实现」推进到**非 Lume 栈外部 Agent 可复用基础设施**：
+
+- **统一 Tool Call Schema**（`contracts/tool-call.schema.json`）：JSON-RPC 2.0 工具调用契约，
+  定义 `tools/list` / `tools/call` 与主体/工具/策略/数据绑定字段，与 evidence 契约对齐。
+- **MCP-like Tool Gateway**（`gateway/mcp-tool-gateway.mjs`，stdio 传输）：外部 Agent 不接触
+  Lume 内部脚本——网关按统一 Schema 校验请求 → 复用 `policy-engine.sh` **执行前授权** →
+  仅在 ALLOW 时由受限工具宿主真实执行；DENY 则拦截（无副作用）。每次调用记录
+  `input_sha256`/`output_sha256`/`decision` 到会话 JSONL。
+- **外部 Agent 驱动**（`gateway/external-agent.mjs`，`stack=claude-code-like`）：作为 MCP
+  client 通过 stdio 与网关通信，完成 `read_data → generate_program → machine_verify → execute`，
+  导出**契约一致 evidence**（`runtime.kind="mcp-gateway"`），由 `contracts/verify-contract.py`
+  **MC-1** 独立校验统一 Schema、网关 provider、decisions 与 tool_calls 对应、DENY 拦截。
+- **反例 `make demo-mcp-deny`**：外部 Agent 请求执行未验证程序（`programs/evil.lume`）→
+  网关执行前 **DENY** + `intercepted: true` → 无副作用，同一契约仍 INTACT。
+
+> **诚实口径**：这是 **MCP-like JSON-RPC 参考网关**（stdio），非完整 MCP SDK/生产网关；
+> 驱动模拟非 Lume 栈 Agent 协议行为，尚未接入真实 Claude Code / Codex 进程；
+> 容器 / WASI 沙箱与 Secret Isolation 属于后续 P4。
+
 ## 状态
 
 **骨架已实现并端到端验证。** `make demo` 跑通 `planning → codegen → gate →
@@ -505,6 +526,12 @@ make demo-col-crypto
 
 # 授权深化 5 反例：未授权敏感列保持密文（策略 DENY + 无解密钥）
 make demo-col-crypto-deny
+
+# P3：非 Lume 外部 Agent 经 MCP-like Tool Gateway 接入 → 契约一致 evidence
+make demo-mcp
+
+# P3 反例：外部 Agent 请求未验证程序 → 网关执行前 DENY（无副作用）
+make demo-mcp-deny
 
 # 身份认证深化 2：多级 CA 信任链（根 CA → 中间 CA → Agent）
 make demo-ca-chain

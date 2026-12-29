@@ -268,6 +268,29 @@ def main(evf):
         if rd_enf4 and not rd_enf4[0].get("authorized"):
             chk(set(dec) == set(), "auth.crypto.deny",
                 "policy DENY on read_data -> no sensitive column decrypted")
+    # MC-1 外部 Agent / MCP-like Tool Gateway 接入自洽：统一 Tool Call Schema、
+    # 网关 provider、enforcement decisions 与 tool_calls 一一对应；DENY → 执行前拦截。
+    rt = e.get("runtime") or {}
+    if rt.get("kind") == "mcp-gateway":
+        chk(rt.get("schema") == "lume-unified-tool-call/1", "mcp.schema",
+            "unified tool-call schema bound")
+        chk(rt.get("transport") == "jsonrpc-2.0-stdio", "mcp.transport",
+            "MCP-like JSON-RPC 2.0 transport recorded")
+        stack = (e.get("agent", {}).get("stack") or "")
+        chk(bool(stack) and not stack.startswith("lume"), "mcp.stack",
+            "external (non-Lume) Agent stack recorded: " + stack)
+        tcs = e.get("agent", {}).get("tool_calls") or []
+        chk(bool(tcs) and all(t.get("provider") == "mcp-tool-gateway" for t in tcs),
+            "mcp.provider", "every tool call went through the MCP tool gateway")
+        mc_enf = [d for d in enf.get("decisions", [])]
+        chk(len(mc_enf) == len(tcs) and
+            all(d.get("tool") == t.get("name") and d.get("authorized") == t.get("authorized")
+                for d, t in zip(mc_enf, tcs)),
+            "mcp.decisions", "enforcement decisions match gateway tool calls")
+        denied_mc = [t for t in tcs if not t.get("authorized")]
+        if denied_mc:
+            chk(all((t.get("output") or {}).get("intercepted") is True for t in denied_mc),
+                "mcp.intercept", "DENIED tool calls intercepted before execution (no side effect)")
     # HT-1 审批绑定（若存在 approval）
     apps = [ev for ev in evs if ev.get("type") == "approval"]
     if apps:
