@@ -9,6 +9,7 @@
 #   make demo-multi         # multi-agent: real independent review + permission isolation + merge
 #   make contract           # P2: reference adapters (Node + TS + Rust) -> contract-consistent evidence -> verify-contract
 #   make fuzz-contract      # P2 property test: random programs -> js/ts/rust cross-stack canonical + contract
+#   make contract-freeze    # pin contract surface (BASELINE.json 1.0.0) -> detect drift
 #   make host-demo          # P2: host agent real tool_calls -> contract-consistent evidence -> verify-contract
 #   make demo-eval          # Evaluator: acceptance criteria -> independent evaluator ACCEPT
 #   make demo-eval-wrong-source  # Evaluator counter-example: wrong data source -> chain INTACT but REJECT
@@ -57,7 +58,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -130,6 +131,11 @@ fuzz-contract:
 	@echo "P2 contract property test: random programs -> js/ts/rust cross-stack canonical + source_sha256 + gate_verdict + contract"
 	@(cd adapters/rust && cargo build --release >/dev/null 2>&1)
 	@node contracts/fuzz-contract.mjs 100
+
+# 契约冻结：锁定契约面（schema + 不变量清单 + 校验器）到 BASELINE.json 1.0.0；
+# 实现层（gateway/sandbox/evaluator 等）可继续演进，改动契约须显式升版，不得静默漂移。
+contract-freeze:
+	@node scripts/check-contract-freeze.mjs
 
 # 宿主 Agent 真实接入：宿主用**真实工具**（读文件/写程序/执行）完成数据分析，
 # 采集真实 tool_calls → 契约一致 evidence → verify-contract 独立校验（第三方可验）。

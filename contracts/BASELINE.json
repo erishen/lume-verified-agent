@@ -1,0 +1,33 @@
+{
+  "baseline": "lume-verified-agent-contracts/1.0.0",
+  "frozen_at": "2026-12-29",
+  "evidence_contract": "lume-agent-evidence/1.0",
+  "tool_call_schema": "lume-unified-tool-call/1",
+  "compatibility": "additive-only-within-1.x",
+  "files": {
+    "contracts/evidence.schema.json": "e5c6efd316e70a976b151afad6a29321237f556107372b975cb275497078bbb9",
+    "contracts/tool-call.schema.json": "64f4a1600cb251cbd80a425d7f23baa5c8c72582d3536b11b7cbbf1576d6de83",
+    "contracts/chain-invariants.md": "9fcd51070cd73d34c17e0828a124a7a2d8f201787adb090221d16581eea0d985",
+    "contracts/verify-contract.py": "60b5a52a70852f46825bdb34af1df6be675ecf96f226049121b7eaada1acd554",
+    "contracts/fuzz-contract.mjs": "e64b04b8c9bc83c7726f9b433ca83164959a4bcb6e481fc3e582e6b9942cc105"
+  },
+  "invariant_families": {
+    "EV": "EV-1..EV-7 event chain, DAG, hashes, evaluator verdict and plugin checks",
+    "CH": "CH-1..CH-3 source / gate / run binding",
+    "AG": "AG-1..AG-5 multi-agent branch, isolation and merge",
+    "PO": "PO-1 pre-execution policy enforcement and interception",
+    "HT": "HT-1 HITL approval binding (run_id + verify event + task/params hash)",
+    "RC": "RC-1 failure recovery and checkpoint",
+    "AU": "AU-1..AU-7 authentication, CA chain, column grant, data-version binding, OCSP, ABAC, column crypto",
+    "MC": "MC-1 external Agent / MCP-like Tool Gateway consistency",
+    "RP": "RP-1 replay environment snapshot and captured baselines",
+    "SB": "SB-1 sandbox boundaries and secret isolation",
+    "RT": "RT-1 independent Red Team attack log consistency",
+    "TR": "TR-1..TR-2 trusted timestamp and append-only log flags"
+  },
+  "verification": [
+    "make contract-freeze",
+    "make contract",
+    "make fuzz-contract"
+  ]
+}

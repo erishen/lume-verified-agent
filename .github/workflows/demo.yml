@@ -19,6 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 契约面漂移检查：只验 contracts/ 五个文件的 sha256 与 1.0.0 基线一致，
+      # 纯 node、秒级，放在最前面——契约被静默改动时先红，不必等整套 demo 跑完。
+      - name: Contract freeze (contracts/BASELINE.json 1.0.0)
+        run: make contract-freeze
+
       - name: Lightweight secret / leak scan
         run: |
           if grep -rnE "sk-[A-Za-z0-9]{20,}|api[_-]?key[[:space:]]*=[[:space:]]*['\"][A-Za-z0-9]{16,}" \
