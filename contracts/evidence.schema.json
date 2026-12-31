@@ -113,6 +113,61 @@
               }
             }
           }
+        },
+        "authentication": {
+          "type": "object",
+          "description": "L2 身份认证：短期执行凭证 + 逐工具 capability 验证（auth/agent-auth-bind.mjs）。verified 位是引擎判定，非 Agent 自述。",
+          "properties": {
+            "agent_id": {
+              "type": "string"
+            },
+            "verified": {
+              "type": "boolean"
+            },
+            "signature_valid": {
+              "type": "boolean"
+            },
+            "not_expired": {
+              "type": "boolean"
+            },
+            "expires_at": {
+              "type": "string"
+            },
+            "issued_at": {
+              "type": "string"
+            },
+            "public_key": {
+              "type": "string"
+            },
+            "credential": {
+              "type": "object"
+            },
+            "per_tool": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "trust_chain": {
+              "type": "object"
+            },
+            "certificate": {
+              "type": "object"
+            },
+            "data_binding": {
+              "type": "string"
+            },
+            "current_data_binding": {
+              "type": "string"
+            },
+            "version_drift": {
+              "type": "boolean"
+            },
+            "abac_decision": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": true
         }
       }
     },
@@ -325,6 +380,167 @@
           "type": "string"
         }
       }
+    },
+    "replay": {
+      "type": "object",
+      "description": "P5 Execution Replay：环境快照 + 捕获时 stdout/gate 基线（replay/env-snapshot.mjs）。验证者可用独立重放 CLI 复现 stdout_sha256。",
+      "properties": {
+        "environment_snapshot": {
+          "type": "object"
+        },
+        "captured_stdout_sha256": {
+          "type": "string"
+        },
+        "gate_verdict": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "reject"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "sandbox": {
+      "type": "object",
+      "description": "P4 沙箱隔离审计：环境/路径白名单 + 资源限制 + 密钥守卫（sandbox/sandbox-worker.mjs）。",
+      "properties": {
+        "schema": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "allowed": {
+          "type": "boolean"
+        },
+        "denied_attempts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "isolation": {
+          "type": "object"
+        },
+        "resource_limits": {
+          "type": "object"
+        },
+        "output": {
+          "type": "object"
+        },
+        "audited_at": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "redteam": {
+      "type": "object",
+      "description": "独立 Red Team 攻击回归证据（redteam/red-team-agent.mjs）。outcome ∈ {blocked, bypass}；独立攻击驱动，非被测方自证。",
+      "properties": {
+        "schema": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "methodology": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "object"
+        },
+        "attacks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "honest_scope": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "evaluation_plugins": {
+      "type": "object",
+      "description": "插件化独立 Evaluator（evaluator/evaluate-plugins.mjs）。criteria 规格工件自哈希（spec_sha256）防篡改；verdict 与全部 plugin checks 一致。",
+      "properties": {
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "reject"
+          ]
+        },
+        "criteria_id": {
+          "type": "string"
+        },
+        "criteria_version": {
+          "type": "string"
+        },
+        "criteria_source": {
+          "type": "string"
+        },
+        "spec_sha256_ok": {
+          "type": "boolean"
+        },
+        "evaluator": {
+          "type": "string"
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "evaluated_at": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "evaluation": {
+      "type": "object",
+      "description": "独立 Evaluator（evaluator/evaluate.mjs，旧版数值检查器）。verdict 与 checks 逻辑一致；第三方可重跑对比。",
+      "properties": {
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "reject"
+          ]
+        },
+        "criteria_id": {
+          "type": "string"
+        },
+        "evaluator": {
+          "type": "string"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "authorized_data_source": {
+      "type": "object",
+      "description": "授权绑定的数据快照（capability 绑定的 data-ver 版本指纹）。与 data_source（当前实际读取）分离：授权绑定 vs 实际使用。"
+    },
+    "abac_context": {
+      "type": "object",
+      "description": "动态 ABAC 授权上下文（subject/resource/environment，deny-overrides）。"
+    },
+    "column_crypto": {
+      "type": "object",
+      "description": "列级加密审计：敏感列 AES-256-GCM 封装 + capability 派生解密授权（auth/col-crypto.mjs）。"
     }
   }
 }
