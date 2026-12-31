@@ -1,0 +1,10 @@
+{
+  "registry_version": "1.0",
+  "description": "Task acceptance registry: maps task type -> acceptance criteria artifact. Different task types register their own plugin set; the Evaluator runner only provides the unified acceptance framework (evaluate-plugins.mjs). Criteria artifacts are versioned + sourced + self-hashed (spec_sha256) — see PLUGIN-API.md.",
+  "tasks": {
+    "analyze-sample": {
+      "criteria": "evaluator/acceptance-plugins.json",
+      "description": "Generic data-analysis acceptance: data shape + numeric metrics + domain rules + independent oracle"
+    }
+  }
+}

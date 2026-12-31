@@ -2,22 +2,29 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://erishen.cn/lume-verified-agent/contracts/tool-call.schema.json",
   "title": "lume-unified-tool-call/1",
-  "description": "Unified tool-call schema (MCP-like JSON-RPC 2.0) shared by external Agents and the evidence contract. Authorization is decided by policy-engine before any tool runs.",
+  "description": "Unified tool-call schema (MCP-compatible JSON-RPC 2.0 over stdio) shared by external Agents and the evidence contract. Authorization fields (agent_id/scope/permission) are decided by the gateway server registry, never trusted from Agent arguments.",
   "type": "object",
-  "required": ["jsonrpc", "id", "method", "params"],
+  "required": ["jsonrpc", "method"],
   "properties": {
     "jsonrpc": { "const": "2.0" },
     "id": { "type": ["string", "integer"] },
-    "method": { "enum": ["tools/list", "tools/call"] },
+    "method": { "enum": ["initialize", "notifications/initialized", "ping", "tools/list", "tools/call"] },
     "params": {
       "type": "object",
       "properties": {
-        "agent_id": { "type": "string" },
+        "protocolVersion": { "type": "string", "description": "MCP protocol version negotiated in initialize" },
+        "clientInfo": {
+          "type": "object",
+          "required": ["name"],
+          "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+        },
+        "agent_id": { "type": "string", "description": "legacy flat form only; MCP form derives identity from clientInfo" },
         "stack": { "type": "string", "description": "external Agent stack identifier (e.g. claude-code-like, codex-like)" },
         "policy": { "type": "string" },
         "name": { "enum": ["read_data", "generate_program", "machine_verify", "execute"] },
-        "scope": { "type": "string" },
-        "permission": { "enum": ["read", "write", "verify", "exec"] },
+        "arguments": { "type": "object", "description": "MCP tools/call arguments object" },
+        "scope": { "type": "string", "description": "legacy flat form only; server registry owns scope in MCP form" },
+        "permission": { "enum": ["read", "write", "verify", "exec"], "description": "legacy flat form only" },
         "input": { "type": "object" },
         "allowed_cols": { "type": "array", "items": { "type": "string" } },
         "data_range": { "type": "string" },
@@ -30,11 +37,18 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "method": { "const": "tools/call" } } },
+      "if": { "properties": { "method": { "const": "initialize" } }, "required": ["method"] },
+      "then": { "properties": { "params": { "required": ["protocolVersion", "clientInfo"] } } }
+    },
+    {
+      "if": { "properties": { "method": { "const": "tools/call" } }, "required": ["method"] },
       "then": {
         "properties": {
           "params": {
-            "required": ["agent_id", "name", "scope", "permission", "input"]
+            "anyOf": [
+              { "required": ["name", "arguments"] },
+              { "required": ["agent_id", "name", "scope", "permission", "input"] }
+            ]
           }
         }
       }

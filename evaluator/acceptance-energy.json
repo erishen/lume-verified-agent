@@ -1,0 +1,27 @@
+{
+  "criteria_id": "energy-trading-acceptance-v1",
+  "version": "1.0.0",
+  "source": "lume-verified-agent/evaluator/acceptance-energy.json (real-domain acceptance spec: new-energy forecast + trading strategy; tamper-evident via spec_sha256)",
+  "task": "real-domain independent acceptance: new-energy forecast MAE/RMSE + trading return/drawdown + data-version binding",
+  "plugins": [
+    {
+      "module": "energy-trading",
+      "config": {
+        "oracle_data": "data/raw/energy_forecast.lume",
+        "metrics": [
+          "rows",
+          "mae",
+          "rmse",
+          "return_pct",
+          "max_drawdown_pct"
+        ],
+        "tolerance": 0.02,
+        "max_mae_mw": 4.0,
+        "min_return_pct": 0.5,
+        "max_drawdown_pct": -1.0,
+        "data_version": "energy-forecast-v1@6ca017572034"
+      }
+    }
+  ],
+  "spec_sha256": "f6ca1abd3e8a1e7c319b95d26a2f7e98e3f435dc949a4c758890bf348c4a2b3b"
+}

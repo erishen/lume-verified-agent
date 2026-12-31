@@ -1,0 +1,37 @@
+# 信任域边界（Trust Domain）
+
+> P1 动作 5（2026-12-31）。演进目标：`[Agent/Gateway/Sandbox]` ──契约──▶
+> `[Policy/Evaluator/Replay]` ──签名──▶ `[Signing Oracle / Immutable Store / External Verifier]`。
+> 逻辑独立 ≠ 信任域独立：本文件明确执行侧与验证侧的边界、已实现的分离、与演进路径。
+> 校验：`make demo-trust-domain`（信任域边界自检 + 远端签名预言机私钥隔离）。
+
+## 1. 两个信任域
+
+| 域 | 组件 | 信任假设 | 职责 |
+|---|---|---|---|
+| **执行侧** | `scripts/agent-run.sh` · `gateway/` · `sandbox/` · `adapters/` · `scripts/{gate,run-verified,policy-engine}.sh` | 执行环境可能被污染（Agent 不可信、工具可能越权） | 生成代码、执行、采集证据、策略判定、沙箱隔离 |
+| **验证侧** | `contracts/verify-contract.py` · `attestation/{verify-attestation.mjs,lib.mjs}` · `evaluator/evaluate-plugins.mjs` · `replay/{replay-evidence.mjs,third-party-verify.mjs}` | **不信任执行侧**：只消费契约 + evidence + 外部公钥 | 契约重算、验签、独立验收、独立重放复核 |
+
+**边界规则**：验证侧**不依赖执行侧代码**（import/require 检查）、**不引用私钥**、验证用**外部可信公钥**（`--pub`）、**私钥只在签名预言机服务端**。
+
+## 2. 已实现的分离（`make demo-trust-domain` 验证）
+
+1. **验证侧逻辑独立**：7 个验证侧组件（verify-contract / canonical / verify-attestation / lib / evaluate-plugins / replay ×2）只依赖标准库 + 契约层，**不 import 执行侧**（agent-run / gateway / sandbox / adapters / auth 执行侧）——自检 `scripts/trust-domain-check.mjs`。
+2. **L2a 远端签名预言机**（私钥服务端隔离）：
+   - `attestation/signing-oracle-server.mjs`：HTTP 服务（`GET /pubkey`、`POST /sign`），私钥**只在服务端进程**读取。
+   - `attestation/oracle-client.mjs`：客户端 POST evidence、收 attestation，**从不接触私钥**（无 `--key`）。
+   - `attestation/verify-attestation.mjs`：验证强制 `--pub`（**外部可信公钥**），不默认信任嵌入公钥。
+3. **第三方独立复核**：`replay/third-party-verify.mjs` 用第三方自己的 lume-core 构建重放，验证执行产物位级一致（评审 P2，见 TODO 备注）。
+
+## 3. 演进路径（信任域完全独立）
+
+已实现的是**逻辑 + 凭据**分离。信任域完全独立仍需（后续演进，非本轮）：
+
+| 阶段 | 现状 | 目标 |
+|---|---|---|
+| 1. 签名预言机分离 | 私钥服务端（本地 HTTP，127.0.0.1） | 绑定远端地址/网络隔离（生产） |
+| 2. 执行宿主分离 | sandbox 受限 worker（同宿主） | 容器/WASI 沙箱（独立进程/机器） |
+| 3. 验证侧独立进程 | 独立 CLI（同管理域） | 独立机器/管理域（不同信任根） |
+| 4. 不可变存储 | evidence 本地文件 | append-only 存储 / 内容寻址归档（TR-2） |
+
+**诚实口径**：验证侧逻辑独立 + 私钥服务端 + 外部公钥已达成；**同宿主/同管理域**仍未消除（同机器、同用户、共享文件系统）。跨机器/跨管理域的信任根分离属后续演进。

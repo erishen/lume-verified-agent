@@ -111,6 +111,11 @@ interface VerificationAdapter {
 | `chain.gate` | chain.gate_verdict 与 verify 事件 verdict 一致 |
 | `agents.*` | 权限隔离（不继承 execute）+ 独立复核 + 汇聚 |
 
+**契约 canonical 规范**（`sha256` 的输入序列化，P0-1）：`sort_keys` + 紧凑分隔符 +
+**`ensure_ascii=False`（字面 UTF-8）** + **ECMAScript 数字格式**——权威定义与四栈实现见
+[`contracts/CANONICAL.md`](../contracts/CANONICAL.md)，校验 `make contract` / `make fuzz-contract` / `make golden`。
+
+
 ### 2.4 跨语言边界（诚实声明）
 
 - 跨语言**不是**「复用 lume 验证门」——lume-core 的 `verify-ai-lume.sh` / `verify-ai-semantics.sh`

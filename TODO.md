@@ -1,0 +1,122 @@
+# TODO — Integration-first next steps
+
+> 来源：2026-12-31 三份外部评审 + 全仓库交叉核对（读透文章 ↔ 真实实现后的工程结论）。
+> 方向：**从 Architecture-first 转向 Integration-first**。机制已经足够丰富，下一步不是继续横向增加 CA / OCSP / ABAC / TEE，而是把底层契约收敛做扎实、让真实外部 Agent 跑起来、让 Evaluator 在一个真实业务场景里证明自己。
+
+## P0 — 技术收敛（底层契约做扎实）
+
+### P0-1 跨语言 Canonical JSON 统一 ✅（已完成 2026-12-31）
+
+**现状（已核实的 bug，不是推测）**
+- `run-verified.sh` 的 `ev_hash`（events 的 `input_hash`/`output_hash`）用 `json.dumps(..., default=str)`，**`ensure_ascii` 默认 True** → 对象内非 ASCII 转 `\uXXXX`。
+- `lib.mjs` / `adapters/js` / `adapters/ts` / `adapters/rust` 的 `canon` 用字面 UTF-8（字符串不转义）。
+- 结论：**四栈互认只在 ASCII 内容下严格成立**。含中文的任务/输出/源码进入事件 `data`/`output` 时，Python 校验器与 JS/Rust 适配器算出不同哈希，收敛到 **EV-5**。
+- 另：`run-verified.sh` **内部就有两套**——`ev_hash`（events，`ensure_ascii=True`）vs 顶层 `signature`（`ensure_ascii=False`）。
+
+**修复（已完成）**
+1. 规范：新建 `contracts/CANONICAL.md`——sort_keys + 紧凑分隔符 + **`ensure_ascii=False`（字面 UTF-8）** + **ECMAScript 数字格式**（RFC 8785 JCS 数字规则）+ 整数建议 <2^53 + NaN/Inf 禁止。
+2. 实现对齐：新建 `contracts/canonical.py`（Python 共享：`ecma_num` 复刻 JS 数字 + `canon` + `sha`）；`verify-contract.py` / `run-verified.sh` 改用 canonical；Rust `main.rs` 加 `ecma_num` + 自定义 `canon`（serde_json 数字格式与 JS 不一致）；JS/TS 原生满足（JSON.stringify 字面 UTF-8 + ECMAScript 数字）。
+3. Golden test：新建 `contracts/golden-canonical.mjs`（中文 / emoji / 浮点 / 负零 / 大数 / 指数 / 嵌套 → 四栈 source_sha256 逐字节一致 + Python/JS canon 字节级）+ `make golden`（CI Gate，已入 PHONY）。
+4. 文档：`chain-invariants.md` 补深化家族（AU-1~7 / MC-1 / SB-1 / RP-1 / RT-1 / TR-1~2 / EV-7，与 verify-contract.py 一致）；`docs/design-p2.md` §2.3 引用 CANONICAL.md。
+
+**验证（全绿）**：`make contract`（四栈 CONTRACT INTACT）✅ · `make fuzz-contract` 100/100 ✅ · `make golden`（非 ASCII + 数字格式四栈一致）✅ · `make demo` CHAIN INTACT ✅ · 现有 evidence 通过新 verify-contract ✅。
+
+**相关文件**：`contracts/CANONICAL.md` · `contracts/canonical.py` · `contracts/golden-canonical.mjs` · `contracts/verify-contract.py` · `contracts/chain-invariants.md` · `scripts/run-verified.sh`（`ev_hash`） · `adapters/rust/src/main.rs` · `Makefile`（`golden`） · `docs/design-p2.md`
+
+### P0-2 Evidence Schema / Attestation 命名统一 ✅（已完成 2026-12-31）
+
+**现状（核实结论——修正原判断）**
+- schema 顶层定义 `evidence.signature`（`algo/key_id/value/signed_payload_sha`）＝ **L1 来源认证（HMAC-SHA256，对称）**；实现写 `evidence.attestation`（`algo/signer/key_id/public_key/signed_payload_sha/signature`）＝ **L2a 独立背书（Ed25519，非对称）**。
+- **不是「同一概念两条路径」**，而是**两个信任级**（L1 对称来源认证 vs L2a 非对称独立背书）。真实缺口：schema 顶层**未定义 `attestation`**（靠 additionalProperties 放行）。
+
+**修复（已完成）**
+1. `contracts/evidence.schema.json` 顶层**明确定义 `attestation`**（required `algo/signer/key_id/signed_payload_sha/signature`，`public_key` optional 且注明「信息性，验证一律以外部可信公钥为准」）——与 signing-oracle 实现一致。
+2. `signature` 加 description：**L1 HMAC 来源认证，与 attestation（L2a Ed25519）是不同信任级**。
+3. 签名覆盖字段在 `attestation.description` 写明：**payload = canonical(evidence 去 signature + attestation)**，避免签名字段进入被签名内容（无循环依赖，与 `attestationPayload`/`verify-attestation` 一致）。
+
+**验证（全绿）**：`make demo-attest` ATTESTATION OK（Ed25519 验签 + signed_payload_sha 匹配）✅ · attestation evidence 满足新 schema（required 5 字段 + public_key optional）✅。
+
+**相关文件**：`contracts/evidence.schema.json` · `attestation/signing-oracle.mjs` · `attestation/verify-attestation.mjs` · `attestation/lib.mjs`（`attestationPayload`） · `docs/design-p2.md` §3.2
+
+### P0-3 Gateway canonical 排序修复 + 关键字段独立校验 ✅（已完成 2026-12-31）
+
+**现状（核实结论）**
+- 网关 `canon` 实际为 `JSON.stringify(sortKeys(o))`——**预排序，正确**（`sortKeys` 先递归排序对象再 stringify，非 `JSON.stringify(o, sortKeys(o))` replacer 误用；TODO 原记的「replacer 误用」为历史状态，全仓库已无此模式）。
+- **真实缺口**：`tool_calls[].input_sha256` / `output_sha256` 未被契约校验（verify-contract.py 无摘要重算）。
+- **语义差异**：mcp 网关摘要 = `sha(input)` / `sha(output)`（对象语义，可重算）；lume 栈摘要 = plan 声明（input）/ 文件哈希（output）——语义不同，契约不能对 lume 栈用 `sha(对象)` 重算。
+
+**修复（已完成）**
+1. 在 `verify-contract.py` 的 mcp-gateway 块加 **`tool_calls.digest`**：每个 mcp tool_call 的 `input_sha256 == sha(input)`、`output_sha256 == sha(output)`（契约 canonical，与网关 `canon` 预排序对齐）——改工具调用输入/输出即断链。lume 栈摘要语义（声明/文件哈希）在 chain-invariants.md 注明，不误报。
+2. `chain-invariants.md` 补 `tool_calls.digest` 规则说明。
+
+**验证（全绿）**：`make contract` 四栈 INTACT ✅ · mcp evidence digest ok ✅ · **篡改 input.rows → digest FAIL + CONTRACT BROKEN**（校验有效）✅。
+
+**相关文件**：`contracts/verify-contract.py`（mcp-gateway 块） · `contracts/chain-invariants.md` · `gateway/mcp-tool-gateway.mjs`（已预排序，无需改）
+
+## P1 — 真实接入（证明它不依赖 Lume）
+
+**现状（已核实的边界）**
+- `gateway/mcp-tool-gateway.mjs` + `gateway/external-agent.mjs` **已实现且可跑**（4 工具、MC-1 INTACT、`--deny` 拦截无副作用），网关复用主链 `policy-engine.sh`。
+- 但：外部 Agent 驱动是**模拟**（`--stack claude-code-like` 占位），**尚未接入真实 Claude Code / Codex 进程**；传输仅 stdio 参考协议，非完整 MCP SDK。
+- 边界 1：`scope`/`permission`/`agent_id` 目前可被客户端自述——真实接入必须来自服务端工具注册表 + 握手短期凭证/CA。
+- 边界 2：Evidence 目前由 **Agent 侧**组装——真实接入必须由**网关侧独立 collector** 从会话 JSONL + 策略判定生成。
+- 边界 3：Policy / Evaluator / 执行宿主仍同进程域——真实接入应逐步分离（见备注信任域）。
+
+**动作**
+1. 接入真实 Claude Code / Codex 进程，替换 `--stack claude-code-like` 占位。✅（已完成 2026-12-31：真实 Agent = **OpenCode**，用户指定——本地无 claude/codex CLI，OpenCode 桌面客户端作为真实外部 Agent 宿主接入）
+2. 网关侧实现独立 Evidence collector（不信任 Agent 自组装）。✅（`evidence-collector.mjs`，collector=gateway-evidence-collector）
+3. 权限/身份改为服务端派生（工具注册表 + 短期凭证/CA），禁止客户端自述。✅（TOOLS 注册表 + `--spoof`→DENY，authority_source=server-registry）
+4. 增加真实工具调用与异常恢复（不只是 `--deny` 反例）。✅（OpenCode 真实调用 read_data→generate_program→machine_verify→execute 全成功；DENY 异常路径已有反例）
+5. 逐步分离 Policy / Evaluator / 执行宿主（向信任域独立演进）。✅（2026-12-31：**信任域边界**——验证侧 7 组件不依赖执行侧代码/私钥、验证用外部 `--pub`、私钥只在签名预言机服务端；`make demo-trust-domain` 全绿。完整跨机器/跨管理域信任根分离仍属后续演进，见 `docs/trust-domain.md`）
+
+**真实 OpenCode 接入成果（2026-12-31）**
+- **接入方式**：项目级 `opencode.json` 配 `mcp.servers.lume-gateway`（local stdio `node gateway/mcp-tool-gateway.mjs --stack opencode --agent-id opencode-agent-001`），OpenCode 桌面客户端作为 **MCP 客户端** spawn gateway（`opencode mcp add` 自动写配置）。
+- **真实调用**：OpenCode 会话（真实 Agent，非模拟脚本）通过 MCP stdio 自主调用 `read_data`（返回数据+sha256）→ `generate_program`（program_sha256）→ `machine_verify`（verdict=pass）→ `execute`（exit 0, n=5 sum=180）——4 工具全成功，服务端授权（policy-checked）。
+- **Evidence 落地**：会话 JSONL（4 条 authorized=True, stack=opencode）→ 网关侧 collector 独立组装 `evidence/mcp-opencode.json` → `verify-contract.py` **CONTRACT INTACT**（含 `mcp.stack=opencode` 外部 Agent、`tool_calls.digest`、`mcp.decisions`、`mcp.authority`）。
+- **修复（真实接入健壮性）**：gateway 的 `process.on("SIGTERM/SIGINT")` 原注册在 `for await (stdin)` **之后**——`for await` 阻塞等待 stdin，循环后的注册代码到 EOF 才执行 = **信号处理永不生效**（MCP 长连接被外部终止时丢证据）。已把 writeEvidence + 信号注册移到循环**前**：SIGTERM/SIGINT/stdin-EOF 三路径都落 evidence（独立测试：SIGTERM → evidence written，tool_calls=1 落盘；`make demo-mcp`/`--deny`/`--spoof` 回归全绿）。
+- **遗留**：当前 OpenCode 会话连的 gateway 进程是接入时 spawn 的旧代码（无信号处理）；新代码已就位，下次 MCP 重连/新会话生效。传输仍为 stdio 参考协议（非完整 MCP SDK），MCP 长连接下 evidence 在会话终止时落地（已修）。
+
+**相关文件**：`gateway/mcp-tool-gateway.mjs`（信号处理重构） · `gateway/evidence-collector.mjs` · `gateway/external-agent.mjs` · `contracts/tool-call.schema.json` · `auth/agent-auth-bind.mjs` · `opencode.json`（项目级 MCP 配置） · `evidence/mcp-opencode.json`（真实接入 evidence）
+
+## P2 — 业务验证（真实领域闭环）✅（动作 1-5 全部完成 2026-12-31）
+
+**现状（已核实的开放问题）**
+- Evaluator 用固定 CSV 指标（rows=5 / total_units=710 / mean_price=151.5），`acceptance-criteria.json` **无来源 / 无签名 / 无版本化**——「标准本身的可信度」是最大开放问题。
+- 插件已支持 `numeric-metrics` / `domain-rules` / `oracle-diff`（独立数据源 + 独立实现交叉验证），但 demo 仍是 CSV 数值检查器；距真实业务的独立验收仍有距离。
+
+**动作**
+1. 找真实领域闭环（如新能源功率预测 / 量化策略回测，具体以业务侧为准）：数据源版本、预测误差（MAE/RMSE）、收益风险约束、偏差考核、独立聚合复算。✅（已完成 2026-12-31：新能源预测 + 交易策略——`data/raw/energy_forecast.lume` 参考数据，MAE/RMSE + return/drawdown + 数据版本）
+2. 用 `domain-rules` + `oracle-diff` 实现**独立领域 Evaluator**，拒绝「链完整但数据源错/指标不符/版本漂移」的交付。✅（已完成 2026-12-31：`energy-trading` 插件独立重算 + 业务约束 + 版本绑定，10/10 checks）
+3. 建立**数据版本 + 模型版本 + 策略版本**追踪（capability 已绑定 data-ver，需扩展到 model/strategy version）。✅（已完成 2026-12-31：数据版本内容寻址 `energy-forecast-v1@<sha12>` 绑定 agent 输出 + evidence.data_source，漂移→REJECT）
+4. 把验收规格治理为**有来源、可签名、可版本化**的独立工件。✅（已完成 2026-12-31：`acceptance-plugins.json` 加 `version`/`source`/`spec_sha256` 自哈希，运行器重算校验）
+5. Evaluator 通用化：从「CSV 数值检查器」走向**可插拔的通用任务验收**——不同任务类型注册自己的 `domain-rules` + `oracle-diff`，Evaluator 只提供统一验收框架（评审 P1「独立 Evaluator 扩展」）。✅（已完成 2026-12-31）
+
+**动作 1-3 成果（真实领域闭环，业务场景 = 新能源预测 + 交易策略）**
+- `programs/energy-trading.lume`：新能源 agent 程序（读 `data/raw/energy_forecast.lume`，算 MAE/RMSE/return_pct/max_drawdown_pct + data_version）——走完整 agent 链（planning→codegen→verify→build→run→evidence→CHAIN INTACT）。
+- `evaluator/acceptance-energy.json`：真实领域验收规格工件（`version`/`source`/`spec_sha256`，引用 `energy-trading` 插件 + oracle_data + 业务约束阈值 + data_version）。
+- `energy-trading.mjs` 修复：`binding:stdout.version` 原用 `parseMetric`（数字专用）解析内容寻址版本字符串 → 解析为空 FAIL；改为直接从 stdout 独立解析版本行（`data_version = <version>`）。
+- 数据版本追踪：`energy-forecast-v1@<sha12>`（内容寻址）绑定 agent 输出 + `evidence.data_source.version`，与独立预言机重算一致；数据更新 → 版本漂移 → 独立 REJECT。
+- Makefile：`demo-eval-energy`（真实闭环 ACCEPT）+ `demo-eval-energy-reject`（版本漂移 REJECT）。
+
+**验证（全绿）**：`make demo-eval-energy` CONTRACT INTACT + ENERGY ACCEPT（10/10 checks, spec INTACT）✅ · `make demo-eval-energy-reject` 版本漂移 → REJECT（binding:evidence.version）✅ · 完整回归 contract 4×INTACT + fuzz 100/100 + golden + demo-eval-plugins/task + demo-mcp + demo CHAIN INTACT ✅。
+
+**动作 4+5 成果（通用化框架，不涉及具体业务）**
+- `evaluator/PLUGIN-API.md`：统一插件接口（`evaluate(ctx) -> {plugin, checks}`）+ ctx 依赖注入（parseMetric/readData/readRaw）+ check 记录 + 任务注册表 + 规格工件。
+- `evaluator/tasks.json`：任务注册表（`--task <type>` 解析，不同任务注册自己的验收规格）。
+- `evaluator/plugins/data-shape.mjs`：通用数据形态/完整性插件（列/行数/NaN/数据版本绑定 sha256）——示例领域插件，业务具体插件（`energy-trading`）独立于框架。
+- `evaluate-plugins.mjs`：`--task` 注册表解析 + `spec_sha256` 防篡改校验 + `readRaw` 注入；`evidence.evaluation_plugins` 记录 `criteria_version`/`criteria_source`/`spec_sha256_ok`。
+- Makefile：`demo-eval-task`（注册表 ACCEPT）+ `demo-eval-task-tamper`（规格篡改 REJECT）。
+
+**验证（全绿）**：`make demo-eval-plugins` 4 插件 14/14 checks ACCEPT + spec INTACT + CONTRACT INTACT ✅ · `make demo-eval-task` TASK ACCEPT ✅ · `make demo-eval-task-tamper` 篡改标准 → REJECT（spec_sha256 MISMATCH）✅ · `make demo-eval-plugins-reject` 域规则/预言机 REJECT ✅。
+
+**相关文件**：`evaluator/evaluate.mjs` · `evaluator/evaluate-plugins.mjs` · `evaluator/acceptance-criteria.json` · `evaluator/acceptance-plugins.json` · `evaluator/acceptance-energy.json` · `evaluator/tasks.json` · `evaluator/PLUGIN-API.md` · `evaluator/plugins/{data-shape,domain-rules,oracle-diff,numeric-metrics,energy-trading}.mjs` · `programs/energy-trading.lume` · `data/raw/energy_forecast.lume` · `auth/agent-auth-bind.mjs`（capability 绑定）
+
+## 备注 — 信任域独立（架构演进方向，非本轮动作）
+
+当前 `[Agent + Gateway + Policy + Evaluator + Replay + Store]` 仍同宿主/同管理域；逻辑独立 ≠ 信任域独立。演进目标：
+`[Agent/Gateway/Sandbox]` ──契约──▶ `[Policy/Evaluator/Replay]` ──签名──▶ `[Signing Oracle / Immutable Store / External Verifier]`。
+第一步是 L2a 远端签名预言机（已定义），后续把关键验证组件拆到独立进程/机器/管理域。✅（2026-12-31 部分完成：验证侧 7 组件独立于执行侧 + 私钥服务端 + 外部 `--pub` + 远端签名预言机，`make demo-trust-domain` + `docs/trust-domain.md`；**跨机器/跨管理域信任根分离仍属后续演进**）
+
+**第三方 Replay（独立环境复核，评审 P2）**：当前 Replay 是受控同环境重放（RP-1），跨机器 / 跨版本位级一致未保证。目标：第三方在**独立环境**重放执行并复核 Evidence。与信任域分离同属「验证机制本身可信」的演进。✅（2026-12-31：`replay/third-party-verify.mjs`——用第三方自己的 lume-core 构建（lume-core-asan 0.17.1，区别于主构建 0.17.5）重放 evidence.source，验证**执行产物位级一致**（stdout_sha256/gate_verdict/exit 复现）；`make demo-replay-third-party`（独立构建位级一致复现 OK）+ `demo-replay-third-party-reject`（篡改输出 → 第三方 MISMATCH）全绿。仍非完整容器镜像/依赖封闭的独立环境，属后续演进。）
+
+**L2b / TEE 不优先（评审 P3）**：在真实外部 Agent 接入、跨语言契约、独立验收（P0 / P1 / P2）未完全闭环前，**不投入 TEE / 远程证明**——评审明确：继续堆叠硬件信任机制边际收益不高。L2a 签名预言机已是当前合理上限。

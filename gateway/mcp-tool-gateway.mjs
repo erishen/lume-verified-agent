@@ -1,41 +1,51 @@
 #!/usr/bin/env node
 /**
- * mcp-tool-gateway.mjs — MCP-like Tool Gateway（P3：真实外部 Agent 接入）。
+ * mcp-tool-gateway.mjs — MCP-compatible Tool Gateway（P3 Stage 1）。
  *
- * 通过 JSON-RPC 2.0 over stdio 对外暴露统一 Tool Call Schema
- * （contracts/tool-call.schema.json）的工具调用接口，让**非 Lume 栈**外部 Agent
- * （Claude Code / Codex / 企业自研 Agent 等）无需了解 Lume 内部脚本即可调用：
- *   tools/list   → 暴露工具清单与 inputSchema
- *   tools/call   → ① schema 校验 ② policy-engine.sh 执行前授权 ③ 受限工具宿主真实执行
+ * JSON-RPC 2.0 over stdio：initialize / notifications/initialized / ping /
+ * tools/list / tools/call。统一 Tool Call Schema 由 contracts/tool-call.schema.json
+ * 派生 inputSchema；scope / permission / agent_id 由**服务端注册表与握手身份**决定，
+ * 拒绝客户端在 arguments 中自述权限（防越权伪造）。
  *
- * DENY 时工具绝不执行（无副作用），返回 isError=true + decision + denial 记录；
- * 每次调用记录 input_sha256 / output_sha256 / authorized / decision 到 --session JSONL，
- * 供外部 Agent 导出契约一致 evidence（verify-contract.py 独立校验）。
+ * 证据由网关侧独立 collector（gateway/evidence-collector.mjs）在会话结束时
+ * 从会话 JSONL 组装，外部 Agent 不参与 evidence 组装（不自证）。
  *
  * 用法: node gateway/mcp-tool-gateway.mjs --session build/mcp-session.jsonl
- *       [--verified-program build/external-program.json] [--policy allow-read-analyze]
+ *       [--evidence evidence/mcp-gateway.json] [--verified-program build/external-program.json]
+ *       [--policy allow-read-analyze] [--stack claude-code-like]
  *
- * 诚实口径：MCP-like JSON-RPC 参考网关（stdio），非完整 MCP SDK/生产网关；
- * 工具宿主为受限本地参考实现，容器/WASI 沙箱属于后续 P4。
+ * 诚实口径：MCP-compatible 参考网关（stdio），非完整 MCP SDK / 生产网关；
+ * 工具宿主为受限参考实现，容器/WASI 沙箱属于 P4。
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { collectEvidence } from "./evidence-collector.mjs";
 
 const HERE = dirname(dirname(new URL(import.meta.url).pathname).replace(/^\/+/, "/"));
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
-const sessionFile = arg("--session", join(HERE, "build", "mcp-session.jsonl"));
+const sessionFile = resolve(HERE, arg("--session", join(HERE, "build", "mcp-session.jsonl")));
+const evidenceFile = resolve(HERE, arg("--evidence", join(HERE, "evidence", "mcp-gateway.json")));
 const policyDefault = arg("--policy", "allow-read-analyze");
+const stackDefault = arg("--stack", "external-agent/1");
+const agentId = arg("--agent-id", "mcp-external-agent-001");
 const verifiedDefault = resolve(HERE, arg("--verified-program", "build/external-program.json"));
 const dataFile = resolve(HERE, arg("--data", "build/external-data.json"));
 const programFile = resolve(HERE, arg("--program", "build/external-program.json"));
+const schemaPath = resolve(HERE, "contracts", "tool-call.schema.json");
+const PROTOCOL_VERSION = "2025-03-26";
+const SCHEMA_ID = "lume-unified-tool-call/1";
+const SERVER_INFO = { name: "lume-verified-mcp-gateway", version: "1.1.0" };
+const CLIENT_AUTHORITY_FIELDS = ["agent_id", "scope", "permission"];
 mkdirSync(dirname(sessionFile), { recursive: true });
 writeFileSync(sessionFile, "");   // 新会话
+// 参考数据源由服务端准备，外部 Agent 不直接写入数据文件
+if (!existsSync(dataFile)) writeFileSync(dataFile, JSON.stringify([12, 24, 36, 48, 60]));
 
-function canon(o) { return typeof o === "string" ? o : JSON.stringify(o, sortKeys(o)); }
+function canon(o) { return typeof o === "string" ? o : JSON.stringify(sortKeys(o)); }
 function sortKeys(o) {
   if (o === null || typeof o !== "object") return o;
   if (Array.isArray(o)) return o.map(sortKeys);
@@ -43,29 +53,49 @@ function sortKeys(o) {
 }
 function sha(o) { return createHash("sha256").update(canon(o), "utf8").digest("hex"); }
 
+// 服务端工具注册表：scope / permission 只从这里取，不接受客户端自述。
 const TOOLS = [
-  { name: "read_data", permission: "read", scope: "data", description: "read an authorized data source (policy-checked)" },
-  { name: "generate_program", permission: "write", scope: "program", description: "generate an analysis program" },
-  { name: "machine_verify", permission: "verify", scope: "program", description: "machine-verify the generated program" },
-  { name: "execute", permission: "exec", scope: "program", description: "execute only the verified program" },
+  { name: "read_data", permission: "read", scope: "data/sample.lume", description: "read an authorized data source (policy-checked)" },
+  { name: "generate_program", permission: "write", scope: "build/external-program.json", description: "generate an analysis program" },
+  { name: "machine_verify", permission: "verify", scope: "build/external-program.json", description: "machine-verify the generated program" },
+  { name: "execute", permission: "exec", scope: programFile, description: "execute only the verified program" },
 ];
 
-// 统一 Tool Call Schema 校验（contracts/tool-call.schema.json 的运行时子集）
+// 从统一契约派生 MCP tools/list 的 inputSchema（去掉服务端专属权限字段）
+function toolInputSchema() {
+  const schema = JSON.parse(readFileSync(schemaPath, "utf8"));
+  const props = { ...(schema.properties?.params?.properties || {}) };
+  for (const k of [...CLIENT_AUTHORITY_FIELDS, "agent_id", "stack", "policy"])
+    delete props[k];
+  return { type: "object", properties: props, required: ["input"], additionalProperties: false };
+}
+
+let clientInfo = null;
+let protocolVersion = null;
+let initialized = false;
+const inputSchema = toolInputSchema();
+
 function validateRequest(req) {
-  if (!req || req.jsonrpc !== "2.0" || typeof req.id === "undefined") return "invalid JSON-RPC 2.0 request";
-  if (!["tools/list", "tools/call"].includes(req.method)) return "unsupported method";
+  if (!req || req.jsonrpc !== "2.0" || typeof req.method !== "string") return "invalid JSON-RPC 2.0 request";
+  if (!["initialize", "notifications/initialized", "ping", "tools/list", "tools/call"].includes(req.method))
+    return "unsupported method";
+  if (req.method === "notifications/initialized") return null;
+  if (typeof req.id === "undefined") return "missing request id";
+  if (req.method === "initialize") {
+    const p = req.params || {};
+    if (!p.protocolVersion || !p.clientInfo || !p.clientInfo.name) return "initialize requires protocolVersion and clientInfo.name";
+  }
   if (req.method === "tools/call") {
     const p = req.params || {};
-    for (const k of ["agent_id", "name", "scope", "permission", "input"])
-      if (typeof p[k] === "undefined") return `missing required param '${k}'`;
-    if (!TOOLS.some(t => t.name === p.name)) return `unknown tool '${p.name}'`;
+    if (!p.name || !TOOLS.some(t => t.name === p.name)) return "missing or unknown tool name";
+    if (!(p.arguments && typeof p.arguments === "object") && !(p.input && typeof p.input === "object"))
+      return "tools/call requires arguments object";
   }
   return null;
 }
 
 // 执行前授权：复用同一 policy-engine（与 Lume 主链、ABAC/列级/版本绑定一致）
 function decide(p) {
-  const toolDef = TOOLS.find(t => t.name === p.name);
   const args = ["decide", p.name, p.scope, p.policy || policyDefault,
     p.verified_program || verifiedDefault, p.data_range || "", String(p.data_max_rows || ""),
     Array.isArray(p.allowed_cols) ? p.allowed_cols.join(",") : "",
@@ -102,16 +132,64 @@ function hostExec(p) {
   throw new Error("unknown tool");
 }
 
+// MCP 参数 → 内部统一参数；权限字段全部由服务端注册表决定。
+function normalizeToolParams(p) {
+  const args = p.arguments || {};
+  const toolDef = TOOLS.find(t => t.name === p.name);
+  const spoof = CLIENT_AUTHORITY_FIELDS.some(k => typeof args[k] !== "undefined");
+  const stack = (clientInfo && clientInfo.name) || p.stack || stackDefault;
+  const input = typeof args.input !== "undefined" ? args.input : args;
+  let scope = toolDef.scope;
+  // 目标程序由服务端与已验证程序比对决定；客户端只能给 target 提示，不能声明 scope。
+  const target = typeof args.target !== "undefined" ? args.target : (args.input && args.input.target);
+  if (p.name === "execute" && typeof target !== "undefined") {
+    if (resolve(HERE, String(target)) !== verifiedDefault) scope = String(target);
+  }
+  return {
+    name: p.name,
+    agent_id: (clientInfo && clientInfo.instanceId) || agentId,
+    stack,
+    policy: typeof args.policy !== "undefined" ? String(args.policy) : policyDefault,
+    scope,
+    permission: toolDef.permission,
+    input,
+    data_range: args.data_range,
+    data_max_rows: args.data_max_rows,
+    allowed_cols: args.allowed_cols,
+    auth_data_binding: args.auth_data_binding,
+    current_data_binding: args.current_data_binding,
+    verified_program: args.verified_program,
+    authority_violation: spoof,
+    mcp_mode: typeof p.arguments !== "undefined",
+  };
+}
+
 function handle(req) {
   const schemaErr = validateRequest(req);
   if (schemaErr) return { jsonrpc: "2.0", id: req?.id ?? null, error: { code: -32600, message: schemaErr } };
 
-  if (req.method === "tools/list")
-    return { jsonrpc: "2.0", id: req.id, result: { tools: TOOLS, schema: "lume-unified-tool-call/1" } };
+  if (req.method === "notifications/initialized") {
+    initialized = true;
+    return null;   // JSON-RPC notification: no response
+  }
+  if (req.method === "initialize") {
+    clientInfo = req.params.clientInfo;
+    protocolVersion = req.params.protocolVersion;
+    initialized = false;
+    return { jsonrpc: "2.0", id: req.id,
+      result: { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO } };
+  }
+  if (req.method === "ping") return { jsonrpc: "2.0", id: req.id, result: {} };
+  if (req.method === "tools/list") {
+    return { jsonrpc: "2.0", id: req.id,
+      result: { tools: TOOLS.map(t => ({ name: t.name, permission: t.permission, scope: t.scope,
+        description: t.description, inputSchema })), schema: SCHEMA_ID, protocolVersion: PROTOCOL_VERSION } };
+  }
 
-  const p = req.params;
-  const toolDef = TOOLS.find(t => t.name === p.name);
-  const decision = decide(p);
+  const p = normalizeToolParams(req.params);
+  const decision = p.authority_violation
+    ? "DENY:client authority fields (agent_id/scope/permission) not accepted"
+    : decide(p);
   const authorized = decision === "ALLOW";
   let output, isError = false;
 
@@ -132,13 +210,13 @@ function handle(req) {
   const record = {
     seq: 0,                       // 由 session 写入时编号
     name: p.name, provider: "mcp-tool-gateway", permission: p.permission,
-    agent_id: p.agent_id, stack: p.stack || "external-agent/1",
-    scope: p.scope, policy: p.policy || policyDefault,
+    agent_id: p.agent_id, stack: p.stack, policy: p.policy,
+    scope: p.scope, authority_source: p.mcp_mode ? "server-registry" : "legacy-client",
+    authority_violation: p.authority_violation || false,
     authorized, decision, input: p.input,
     input_sha256: sha(p.input || {}), output_sha256: sha(output),
     output, isError,
   };
-  // 追加会话记录（JSONL，第三方可独立重放判定）
   const prev = existsSync(sessionFile) && readFileSync(sessionFile, "utf8").trim().split("\n").filter(Boolean);
   record.seq = (prev ? prev.length : 0) + 1;
   appendFileSync(sessionFile, JSON.stringify(record) + "\n");
@@ -152,9 +230,34 @@ function handle(req) {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+// 信号处理必须在 for-await 之前注册：for-await 阻塞等待 stdin，循环后的代码到
+// stdin EOF 才执行——注册放循环后等于永不生效（MCP 长连接被外部终止时丢证据）。
+// SIGTERM/SIGINT（客户端/宿主终止进程）与 stdin EOF（客户端优雅关闭）都触发，
+// 保证 MCP 长连接会话被外部中断时证据仍落地（真实 Agent 接入的健壮性）。
+let finalized = false;
+function writeEvidence(reason) {
+  if (finalized) return; finalized = true;
+  if (!clientInfo) return;
+  try {
+    const ev = collectEvidence({
+      sessionFile, programFile, dataFile, policy: policyDefault,
+      clientInfo, protocolVersion, serverInfo: SERVER_INFO,
+      schema: SCHEMA_ID, transport: "mcp-1.0-stdio",
+      evidenceFile,
+    });
+    process.stderr.write(`[gateway-collector] evidence written (${reason}): ${ev}\n`);
+  } catch (e) {
+    process.stderr.write(`[gateway-collector] failed (${reason}): ${e.message}\n`);
+    process.exitCode = 1;
+  }
+}
+process.on("SIGTERM", () => { writeEvidence("SIGTERM"); process.exit(); });
+process.on("SIGINT", () => { writeEvidence("SIGINT"); process.exit(); });
 for await (const line of rl) {
   if (!line.trim()) continue;
   let req;
   try { req = JSON.parse(line); } catch { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }) + "\n"); continue; }
-  process.stdout.write(JSON.stringify(handle(req)) + "\n");
+  const res = handle(req);
+  if (res) process.stdout.write(JSON.stringify(res) + "\n");
 }
+writeEvidence("stdin-EOF");

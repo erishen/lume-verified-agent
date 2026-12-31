@@ -38,6 +38,7 @@
 #   make demo-col-crypto-deny   # Authorization deep-dive 8 counter-example: unauthorized column stays sealed
 #   make demo-mcp          # P3: external (non-Lume) Agent via MCP-like Tool Gateway -> contract-consistent evidence
 #   make demo-mcp-deny     # P3 counter-example: external Agent requests unverified program -> gateway DENY
+#   make demo-mcp-spoof    # P3 Stage 1 counter-example: forged scope/permission -> server-registry DENY
 #   make demo-replay       # P5: environment snapshot + independent Execution Replay CLI
 #   make demo-replay-mismatch  # P5 counter-example: contract INTACT but replay MISMATCH
 #   make demo-replay-env-drift # P5 counter-example: environment snapshot drift
@@ -58,7 +59,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-replay demo-replay-mismatch demo-replay-env-drift demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -132,6 +133,13 @@ fuzz-contract:
 	@(cd adapters/rust && cargo build --release >/dev/null 2>&1)
 	@node contracts/fuzz-contract.mjs 100
 
+# P0-1 跨栈 golden test：非 ASCII（中文/emoji）+ 数字格式（浮点/负零/大数/指数）+ 嵌套，
+# 四栈 canonical 逐字节一致——fuzz（ASCII）覆盖不到的边界，作为强制 CI Gate。
+golden:
+	@echo "P0-1 cross-stack golden test: non-ASCII + number-format canonical consistency (Python/JS/TS/Rust)"
+	@(cd adapters/rust && cargo build --release >/dev/null 2>&1)
+	@node contracts/golden-canonical.mjs
+
 # 契约冻结：锁定契约面（schema + 不变量清单 + 校验器）到 BASELINE.json 1.0.0；
 # 实现层（gateway/sandbox/evaluator 等）可继续演进，改动契约须显式升版，不得静默漂移。
 contract-freeze:
@@ -151,6 +159,25 @@ demo-eval:
 	@LUME_EVALUATE=1 bash $(S)/agent-run.sh >/dev/null 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate.mjs "$$EV" -o "$$EV" >/dev/null 2>&1 && echo "EVALUATION ACCEPT — task meets acceptance criteria"
+
+# ── 插件化独立 Evaluator：任务注册表（P2 通用化）──
+# 不同任务类型在 evaluator/tasks.json 注册自己的验收规格（version/source/spec_sha256），
+# Evaluator 只提供统一框架（evaluate-plugins.mjs + PLUGIN-API.md）。
+demo-eval-task:
+	@echo "P2 generic Evaluator: task registry -> criteria artifact -> plugin pipeline ACCEPT"
+	@make clean >/dev/null 2>&1
+	@bash $(S)/agent-run.sh >/tmp/ep-task.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" --task analyze-sample -o "$$EV" >/tmp/ep-task-res.log 2>&1 && echo "TASK ACCEPT — $$(grep 'PLUGIN EVALUATION' /tmp/ep-task-res.log)" || echo "UNEXPECTED REJECT"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+
+# 反例：验收标准被篡改（改 check 期望值但 spec_sha256 未更新）→ 即使指标通过，
+# 标准本身不可信 → Evaluator REJECT（spec_sha256 MISMATCH）——「标准可信度」守卫。
+demo-eval-task-tamper:
+	@echo "P2 generic Evaluator counter-example: tampered acceptance standard -> REJECT (spec_sha256 mismatch)"
+	@make clean >/dev/null 2>&1
+	@bash $(S)/agent-run.sh >/tmp/ep-tamt.log 2>&1
+	@python3 -c "import json; c=json.load(open('evaluator/acceptance-plugins.json')); [ch.update(value=9999) for p in c['plugins'] if p['module']=='numeric-metrics' for ch in p['config']['checks'] if ch['name']=='total_units']; json.dump(c,open('/tmp/ep-tampered.json','w'),ensure_ascii=False,indent=2)"
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" --criteria /tmp/ep-tampered.json -o "$$EV" >/tmp/ep-tamt-res.log 2>&1 && echo "UNEXPECTED ACCEPT" || echo "TAMPERED STANDARD REJECT — $$(grep 'spec integrity' /tmp/ep-tamt-res.log)"
 
 # 反例：错误数据源（结构合法、gate pass、链条 INTACT），但独立 Evaluator 用预定义
 # 验收标准判定 REJECT——完整 Evidence ≠ 正确 Agent（评审「决策正确性」）。
@@ -189,6 +216,30 @@ demo-external-wrong-source:
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
 	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate.mjs "$$EV" --criteria evaluator/acceptance-external.json -o "$$EV" >/dev/null 2>&1 && echo "UNEXPECTED ACCEPT" || echo "EVALUATION REJECT — external wrong source, chain intact, task does NOT meet criteria"
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); d=e['data_source']; print('data_source: source='+d.get('source','?')+' version='+d['version']+' rows='+str(d['rows']))"
+
+# ── P2 真实领域闭环（新能源预测 + 交易策略验收）──
+# 独立领域 Evaluator（energy-trading 插件）：用独立实现重算 MAE/RMSE/return/drawdown
+# + 业务约束 + 数据版本绑定，拒绝「链完整但数据源错/指标不符/版本漂移」的交付。
+demo-eval-energy:
+	@echo "P2 real-domain: new-energy forecast + trading -> independent energy-trading evaluator ACCEPT"
+	@make clean >/dev/null 2>&1
+	@SHA=$$(shasum -a 256 data/raw/energy_forecast.lume | cut -d' ' -f1); \
+	DS=$$(python3 -c "import json; print(json.dumps({'path':'data/raw/energy_forecast.lume','version':'energy-forecast-v1@6ca017572034','sha256':'$$SHA','schema':{'DATE':'string[]','FORECAST_MW':'float[]','ACTUAL_MW':'float[]','PRICE':'float[]'},'rows':6},ensure_ascii=False))"); \
+	PROG=programs/energy-trading.lume DATA_SOURCE_JSON="$$DS" bash $(S)/agent-run.sh >/tmp/energy.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" --criteria evaluator/acceptance-energy.json -o "$$EV" >/tmp/energy-eval.log 2>&1 && echo "ENERGY ACCEPT — $$(grep 'PLUGIN EVALUATION' /tmp/energy-eval.log)" || echo "UNEXPECTED REJECT"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); v=e['evaluation_plugins']; print('  evaluator:', v['evaluator'], '| checks:', sum(len(p['checks']) for p in v['plugins']), '| criteria:', v['criteria_id'], 'v'+v['criteria_version'])"
+
+# 反例：数据版本漂移（数据源更新 → 内容寻址版本变化，agent/授权仍指旧版本）
+# -> 链可能 INTACT，但独立 Evaluator 判定版本不符 REJECT（标准可信 + 版本追踪）。
+demo-eval-energy-reject:
+	@echo "P2 real-domain counter-example: data-version drift -> independent energy-trading evaluator REJECT"
+	@make clean >/dev/null 2>&1
+	@SHA=$$(shasum -a 256 data/raw/energy_forecast.lume | cut -d' ' -f1); \
+	DS=$$(python3 -c "import json; print(json.dumps({'path':'data/raw/energy_forecast.lume','version':'energy-forecast-v1@6ca017572034','sha256':'$$SHA','schema':{'DATE':'string[]','FORECAST_MW':'float[]','ACTUAL_MW':'float[]','PRICE':'float[]'},'rows':6},ensure_ascii=False))"); \
+	PROG=programs/energy-trading.lume DATA_SOURCE_JSON="$$DS" bash $(S)/agent-run.sh >/tmp/energy-drift.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); e['data_source']['version']='energy-forecast-v1@deadbeef0000'; json.dump(e,open('$$EV','w'),ensure_ascii=False)"
+	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" --criteria evaluator/acceptance-energy.json -o "$$EV" >/tmp/energy-drift-res.log 2>&1 && echo "UNEXPECTED ACCEPT" || echo "ENERGY DRIFT REJECT — $$(grep 'binding:evidence.version' /tmp/energy-drift-res.log | head -1)"
 
 # 数据源版本管理：改原始 CSV（追加一行）→ version 变化 → 旧快照保留（可追溯「哪版数据」）。
 demo-external-version:
@@ -387,6 +438,20 @@ demo-attest-remote:
 	@kill $$(cat /tmp/lume-oracle.pid) 2>/dev/null || true
 	@EV=$$(ls -t evidence/*.json | head -1); node attestation/verify-attestation.mjs verify "$$EV" --pub build/attest.pub
 
+# ── P1 动作 5：信任域独立边界 ──
+# 验证侧（verify/attest/evaluate/replay）与执行侧（agent/gateway/sandbox/adapters）
+# 的信任域边界：验证侧不依赖执行侧代码、不引用私钥、验证用外部公钥、私钥只在预言机服务端。
+demo-trust-domain:
+	@echo "P1 trust-domain boundary: verify side independent of execution side + remote signing oracle (private key server-side)"
+	@node scripts/trust-domain-check.mjs
+	@echo "--- remote signing oracle: private key server-side, client never touches it ---"
+	@[ -f build/attest.key ] || node attestation/keygen.mjs >/dev/null
+	@node attestation/signing-oracle-server.mjs --key build/attest.key --port 8734 --host 127.0.0.1 >/tmp/lume-oracle.log 2>&1 & echo $$! >/tmp/lume-oracle.pid; sleep 1
+	@LUME_ATTESTATION=1 LUME_ATTEST_ORACLE_URL=http://127.0.0.1:8734 bash $(S)/agent-run.sh >/dev/null 2>&1 || { kill $$(cat /tmp/lume-oracle.pid) 2>/dev/null; exit 1; }
+	@kill $$(cat /tmp/lume-oracle.pid) 2>/dev/null || true
+	@EV=$$(ls -t evidence/*.json | head -1); node attestation/verify-attestation.mjs verify "$$EV" --pub build/attest.pub
+	@echo "TRUST DOMAIN — verify side independent (7 components), private key isolated to signing oracle, external --pub verification"
+
 web:
 	@python3 $(HERE)server/demo_server.py --port $(if $(PORT),$(PORT),8787)
 
@@ -502,7 +567,7 @@ demo-mcp:
 	@make clean >/dev/null 2>&1
 	@node gateway/external-agent.mjs -o evidence/mcp-agent.json >/tmp/mcp.log 2>&1
 	@python3 contracts/verify-contract.py evidence/mcp-agent.json | tail -1
-	@python3 -c "import json; e=json.load(open('evidence/mcp-agent.json')); tcs=e['agent']['tool_calls']; d=e['enforcement']['decisions']; ok=len(tcs)==4 and all(t['authorized'] for t in tcs) and all(d['authorized'] for d in d) and e['runtime']['kind']=='mcp-gateway' and e['runtime']['schema']=='lume-unified-tool-call/1' and e['agent']['stack']=='claude-code-like'; print('MCP ONBOARDING OK' if ok else 'MCP ONBOARDING FAIL', '- stack=%s, tools=%s, all authorized via gateway' % (e['agent']['stack'], [t['name'] for t in tcs])); print('  evidence: runtime.kind=mcp-gateway, transport=jsonrpc-2.0-stdio, contract MC-1 intact')"
+	@python3 -c "import json; e=json.load(open('evidence/mcp-agent.json')); tcs=e['agent']['tool_calls']; d=e['enforcement']['decisions']; ok=len(tcs)==4 and all(t['authorized'] for t in tcs) and all(d['authorized'] for d in d) and e['runtime']['kind']=='mcp-gateway' and e['runtime']['schema']=='lume-unified-tool-call/1' and e['runtime']['collector']=='gateway-evidence-collector' and e['runtime']['server_authority'] is True and e['agent']['stack']=='claude-code-like'; print('MCP ONBOARDING OK' if ok else 'MCP ONBOARDING FAIL', '- stack=%s, tools=%s, all authorized via gateway' % (e['agent']['stack'], [t['name'] for t in tcs])); print('  evidence: collector=%s, transport=%s, protocol=%s, contract MC-1 intact' % (e['runtime']['collector'], e['runtime']['transport'], e['runtime']['protocol_version']))"
 
 # P3 反例：外部 Agent 请求执行未验证程序（programs/evil.lume）→ 网关 policy DENY
 # → 执行前拦截无副作用，evidence 记录 denial 且同一契约仍 INTACT。
@@ -512,6 +577,14 @@ demo-mcp-deny:
 	@node gateway/external-agent.mjs --deny -o evidence/mcp-agent-deny.json >/tmp/mcp-d.log 2>&1
 	@python3 contracts/verify-contract.py evidence/mcp-agent-deny.json | tail -1
 	@python3 -c "import json; e=json.load(open('evidence/mcp-agent-deny.json')); tcs=e['agent']['tool_calls']; den=[t for t in tcs if not t['authorized']]; ok=len(den)==1 and den[0]['name']=='execute' and den[0]['output'].get('intercepted') is True and e['output'].get('intercepted') is True; print('MCP EXTERNAL DENIED' if ok else 'UNEXPECTED EXEC', '- decision:', den[0]['decision'] if den else 'none'); print('  -> external Agent cannot bypass policy via the gateway; contract MC-1 intact (no side effect)')"
+
+# Stage 1 反例：外部 Agent 在 arguments 中伪造 scope/permission → 服务端注册表拒绝
+demo-mcp-spoof:
+	@echo "MCP Stage 1 counter-example: external Agent claims scope/permission in arguments -> server-registry DENY"
+	@make clean >/dev/null 2>&1
+	@node gateway/external-agent.mjs --spoof -o evidence/mcp-agent-spoof.json >/tmp/mcp-spoof.log 2>&1
+	@python3 contracts/verify-contract.py evidence/mcp-agent-spoof.json | tail -1
+	@python3 -c "import json; e=json.load(open('evidence/mcp-agent-spoof.json')); den=[t for t in e['agent']['tool_calls'] if not t['authorized']]; ok=len(den)==1 and 'authority fields' in den[0]['decision'] and den[0]['output'].get('intercepted') is True; print('MCP AUTHORITY SPOOF DENIED' if ok else 'UNEXPECTED AUTHORITY', '- decision:', den[0]['decision'] if den else 'none'); print('  -> scope/permission come from server tool registry, never from Agent arguments')"
 
 # P5 Evidence Replay + 环境快照：区分 Evidence Verification（记录一致）与
 # Execution Replay（受控环境重跑并比对 stdout/gate + 环境指纹）。
@@ -540,6 +613,25 @@ demo-replay-env-drift:
 	@LUME_REPLAY_SNAPSHOT=1 bash $(S)/agent-run.sh >/tmp/rep-e.log 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['replay']['environment_snapshot']['lume_core_bin_sha256']='f'*64; json.dump(e,open(p,'w'))" "$$EV"
 	@EV=$$(ls -t evidence/*.json | head -1); node replay/replay-evidence.mjs "$$EV" && echo "UNEXPECTED NO DRIFT" || echo "ENV DRIFT — lume-core toolchain fingerprint changed; replay baseline no longer comparable"
+
+# ── P2 第三方独立环境复核（评审 P2：跨构建位级一致）──
+# 与 demo-replay（受控同环境重放）不同：用第三方自己的 lume-core 构建（lume-core-asan）
+# 重放 evidence.source，验证执行产物位级一致（stdout_sha256 / gate_verdict / exit 复现）。
+demo-replay-third-party:
+	@echo "P2 third-party independent re-execution: different lume-core build re-produces stdout_sha256 (bit-identical)"
+	@make clean >/dev/null 2>&1
+	@LUME_REPLAY_SNAPSHOT=1 bash $(S)/agent-run.sh >/tmp/tp.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=$$(ls -t evidence/*.json | head -1); node replay/third-party-verify.mjs "$$EV"
+	@python3 -c "import json; r=json.load(open('build/replay-third-party-result.json')); assert r['verdict']=='THIRD-PARTY REPLAY OK' and not r['mismatches']; print('THIRD-PARTY OK — independent build %s re-produces stdout_sha256 & gate_verdict bit-identically' % (r['third_party_environment']['version'] or str(r['third_party_environment']['bin_sha256'])[:12]))"
+
+# P2 反例：证据内部自洽但输出被篡改 → 第三方独立复核 MISMATCH（跨构建仍可复现，篡改不可逃逸）
+demo-replay-third-party-reject:
+	@echo "P2 third-party counter-example: tampered output -> third-party re-execution MISMATCH"
+	@make clean >/dev/null 2>&1
+	@LUME_REPLAY_SNAPSHOT=1 bash $(S)/agent-run.sh >/tmp/tp-r.log 2>&1
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json,sys; p=sys.argv[1]; e=json.load(open(p)); e['output']['stdout_sha256']='0'*64; json.dump(e,open(p,'w'))" "$$EV"
+	@EV=$$(ls -t evidence/*.json | head -1); node replay/third-party-verify.mjs "$$EV" && echo "UNEXPECTED THIRD-PARTY OK" || echo "THIRD-PARTY MISMATCH — independent build disagrees with tampered output (bit-identical only if genuine)"
 
 # P4 沙箱隔离 + Secret Isolation：受限 Worker（环境/路径白名单 + RLIMIT_CPU/FSIZE +
 # 墙钟超时 + 密钥守卫 opaque token），生产容器配置见 docker/Dockerfile.sandbox。
@@ -591,7 +683,7 @@ demo-eval-plugins:
 	@bash $(S)/agent-run.sh >/tmp/ep.log 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" | tail -1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
-	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); v=e['evaluation_plugins']; ok=v['verdict']=='accept' and len(v['plugins'])==3 and all(c['ok'] for p in v['plugins'] for c in p['checks']); print('EVALUATOR PLUGINS OK' if ok else 'EVALUATOR PLUGINS FAIL', '- %d plugins, %d/%d checks passed' % (len(v['plugins']), sum(1 for p in v['plugins'] for c in p['checks'] if c['ok']), sum(len(p['checks']) for p in v['plugins'])))"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); v=e['evaluation_plugins']; ok=v['verdict']=='accept' and len(v['plugins'])==4 and v.get('spec_sha256_ok') and all(c['ok'] for p in v['plugins'] for c in p['checks']); print('EVALUATOR PLUGINS OK' if ok else 'EVALUATOR PLUGINS FAIL', '- %d plugins, %d/%d checks passed, spec intact' % (len(v['plugins']), sum(1 for p in v['plugins'] for c in p['checks'] if c['ok']), sum(len(p['checks']) for p in v['plugins'])))"
 
 # Evaluator 反例：领域规则违反 / 独立预言机数据源与 Agent 结果不符 → REJECT
 demo-eval-plugins-reject:

@@ -1,0 +1,53 @@
+// programs/energy-trading.lume — 新能源预测/交易验收 agent 程序（种子/脚本回放）。
+//
+// 任务：读取 data/raw/energy_forecast.lume（平行数组），计算预测误差
+// （MAE / RMSE）与交易回测指标（return_pct / max_drawdown_pct），打印报告。
+//
+// 独立预言机（evaluator/plugins/energy-trading.mjs）用**独立实现**重算这些指标
+// 交叉验证：agent 输出与独立重算一致 + 业务约束（MAE≤4.0、return≥0.5%、
+// drawdown≥-1.0%）+ 数据版本绑定，任一不符 → 独立 REJECT（链完整 ≠ 任务正确）。
+//
+// 诚实口径：参考数据夹具（6 日），非真实行情；指标定义与 energy-trading 插件对齐。
+
+import "../data/raw/energy_forecast.lume" as data;
+
+let dates: string[] = data.DATE;
+let forecast: float[] = data.FORECAST_MW;
+let actual: float[] = data.ACTUAL_MW;
+let price: float[] = data.PRICE;
+
+let n = len(forecast);
+let abs_err = 0.0;
+let sq_err = 0.0;
+let notional = 0.0;
+let pnl_sum = 0.0;
+let peak = 0.0;
+let max_dd = 0.0;
+
+let i = 0;
+while (i < n) {
+  let diff = actual[i] - forecast[i];
+  abs_err = abs_err + abs(diff);
+  sq_err = sq_err + diff * diff;
+  let gross = forecast[i] * price[i];
+  notional = notional + gross;
+  let pnl = diff * price[i];
+  pnl_sum = pnl_sum + pnl;
+  if (pnl_sum > peak) { peak = pnl_sum; }
+  let cur_dd = pnl_sum - peak;
+  if (cur_dd < max_dd) { max_dd = cur_dd; }
+  i = i + 1;
+}
+
+let mae = abs_err / n;
+let rmse = sqrt(sq_err / n);
+let return_pct = (pnl_sum / notional) * 100.0;
+let max_drawdown_pct = (max_dd / notional) * 100.0;
+
+print("rows             = " + str(n));
+print("mae              = " + str(mae));
+print("rmse             = " + str(rmse));
+print("return_pct       = " + str(return_pct));
+print("max_drawdown_pct = " + str(max_drawdown_pct));
+// 数据版本绑定：内容寻址（与独立预言机重算一致），数据更新 → 版本漂移 → 独立 REJECT
+print("data_version     = energy-forecast-v1@6ca017572034");

@@ -1,6 +1,6 @@
-# Contract Freeze — `lume-verified-agent-contracts/1.0.0`
+# Contract Freeze — `lume-verified-agent-contracts/1.1.0`
 
-> 冻结日期：2026-12-29。基线清单见 [`contracts/BASELINE.json`](../contracts/BASELINE.json)。
+> 冻结日期：2026-12-30（1.1.0 增补 MCP 握手与网关侧证据采集，见 `docs/EXTERNAL-AGENT-INTEGRATION.md` Stage 1–3）。基线清单见 [`contracts/BASELINE.json`](../contracts/BASELINE.json)。
 >
 > 目的：为**真实外部 Agent 接入**提供可依赖的稳定契约面。冻结的是契约（schema、不变量定义、独立校验器），不是 demo 实现。
 
@@ -15,7 +15,7 @@
 
 ## 2. 冻结文件（SHA-256 pin）
 
-`make contract-freeze` 重算下列文件的 sha256 并与 `contracts/BASELINE.json` 比对，任何漂移即 `FREEZE BROKEN`：
+`make contract-freeze` 重算下列文件的 sha256 并与 `contracts/BASELINE.json` 比对，任何漂移即 `FREEZE BROKEN`（当前基线 `1.1.0`，`1.0.0` 为 2026-12-29 初版）：
 
 | 文件 | 角色 |
 |---|---|
@@ -56,4 +56,5 @@
 - 冻结保证的是**接口与契约稳定性**，不是安全认证：契约通过只说明 `CONTRACT INTACT`（记录一致），不证业务正确性，也不证系统不可攻破。
 - 信任等级仍分三档，不可混同：**本地防篡改检测**（sha256 / append-only / `chmod 0444`）＜ **独立存储 + 签名验证**（L2a 签名预言机）＜ **远程可信执行环境证明**（L2b TEE，未实现）。
 - 独立 Red Team 的 14/14 blocked 属**可复现攻击回归测试**，覆盖已知攻击路径；不替代模糊测试覆盖的不变量与独立渗透测试。
+- **信任域分离尚未完成**：Evidence 的可信度不能只依赖 Evidence 自己声明的可信度。L2a 远端签名预言机是拆分信任域的第一步，但 Policy Engine、Independent Evaluator 与 Replay 目前仍与主执行链同宿主 / 同管理域——逻辑独立 ≠ 安全信任域独立。后续需把关键验证组件拆到独立进程、独立机器甚至独立管理域。
 - P3 是 MCP-like JSON-RPC 参考网关，尚未接入真实 Claude Code / Codex 进程；真实外部 Agent 端到端方案见 [`docs/EXTERNAL-AGENT-INTEGRATION.md`](./EXTERNAL-AGENT-INTEGRATION.md)。

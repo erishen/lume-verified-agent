@@ -60,6 +60,9 @@ MULTI=0; [ "${LUME_MULTI_AGENT:-0}" = "1" ] && MULTI=1
 python3 - "$MANIFEST" "$PROG" "$REL" "$manifest_sha" "$prog_sha" "$out_sha" "$rc" "$ts" "$RUN_ID" "$EV" "$HERE/build/run.norm" "$PLAN" "$HERE" "$EXEC_DENIED" "$ENF" "$RETRY_DEMO" "${rc1:-0}" "$MULTI" "$@" <<'PY'
 import json, sys, os, hashlib, hmac
 manifest_f, prog, rel, manifest_sha, prog_sha, out_sha, rc, ts, run_id, ev, norm_f, plan_f, HERE = sys.argv[1:14]
+# 契约 canonical 共享模块（ECMAScript 数字 + ensure_ascii=False，P0-1）——与 verify-contract.py 对齐
+sys.path.insert(0, os.path.join(HERE, "contracts"))
+from canonical import canon as _canon, sha as _canon_sha
 exec_denied = sys.argv[14] == "1"
 enf_f = sys.argv[15]
 retry_demo = sys.argv[16] == "1"
@@ -184,9 +187,9 @@ for tc in tool_calls:
 # 失败恢复（事件推进到失败点）、人工审批。
 key0 = os.environ.get("LUME_EVIDENCE_KEY")
 def ev_hash(o):
-    # 契约 canonical：sort_keys + 紧凑分隔符（",",":"）——与 contracts/verify-contract.py、
-    # adapters/js/reference-adapter.mjs 的 canon 对齐，跨语言可复刻。
-    return hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+    # 契约 canonical：sort_keys + 紧凑分隔符 + ensure_ascii=False + ECMAScript 数字
+    # （与 contracts/verify-contract.py、adapters/js/reference-adapter.mjs 的 canon 对齐，P0-1 统一）。
+    return _canon_sha(o)
 events = []
 _parent = None
 _seq = 0
@@ -209,8 +212,8 @@ def add_event(etype, data, out, parents=None):
     }
     if len(parents) > 1:                      # 多 parent（DAG 分支/合并）
         ev["parent_event_ids"] = parents
-    if key0:  # 事件级签名：对事件原文 HMAC-SHA256
-        canonical = json.dumps(ev, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    if key0:  # 事件级签名：对事件原文 HMAC-SHA256（契约 canonical，P0-1）
+        canonical = _canon(ev)
         ev["signature"] = hmac.new(key0.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     events.append(ev)
     _parent = evid
@@ -446,7 +449,7 @@ elif os.environ.get("LUME_EVENT_DAG") == "1":
 # 可选签名（LUME_EVIDENCE_KEY）：对证据原文做 HMAC-SHA256 → 事件记录可校验来源
 key = os.environ.get("LUME_EVIDENCE_KEY")
 if key:
-    canonical = json.dumps(evidence, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    canonical = _canon(evidence)
     evidence["signature"] = {
         "algo": "hmac-sha256",
         "key_id": "lume-demo-evidence-key",

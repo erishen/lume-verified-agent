@@ -628,6 +628,30 @@ attack log inside Evidence**:
 6. **Real LLM**: `--llm` (LLM writes → gate verifies → counter-example retry);
    CI covers it with a mock endpoint.
 
+### Integration-first 里程碑（2026-12-31，见 `TODO.md`）
+
+评审后从 Architecture-first 转向 Integration-first——底层契约收敛、真实外部 Agent 接入、
+真实业务验收全部闭环：
+
+- **P0 契约收敛**：跨语言 Canonical 统一（`contracts/CANONICAL.md`：`ensure_ascii=False` 字面
+  UTF-8 + ECMAScript 数字格式 + 整数<2^53；`make golden` 四栈一致 CI Gate）、Evidence
+  Schema/Attestation 命名（L1 HMAC ≠ L2a Ed25519 两个信任级）、gateway `tool_calls.digest`
+  契约校验（改输入/输出即断链）。
+- **P1 真实接入**：**OpenCode 桌面客户端作为真实外部 Agent 宿主**，通过 MCP stdio 接入
+  `gateway/mcp-tool-gateway.mjs`（`opencode.json` 项目级 MCP 配置）——read_data→generate_program→
+  machine_verify→execute 真实调用成功，网关侧 collector 独立组装 evidence（`stack=opencode`），
+  CONTRACT INTACT。修复 gateway 信号处理（SIGTERM/SIGINT 注册在 `for await` 后永不生效 →
+  移到循环前，MCP 长连接被外部终止时 evidence 仍落地）。
+- **P2 业务验收**：Evaluator 通用化（`evaluator/PLUGIN-API.md` + `tasks.json` 任务注册表 +
+  `data-shape` 通用插件 + 验收规格工件 version/source/spec_sha256 防篡改）+ **真实领域闭环**
+  （新能源预测 MAE/RMSE + 交易 return/drawdown + 数据版本内容寻址绑定；`programs/energy-trading.lume`
+  + `evaluator/acceptance-energy.json`，拒绝「链完整但数据源错/指标不符/版本漂移」）。
+- **评审演进项**：第三方独立环境复核（`replay/third-party-verify.mjs`，不同 lume-core 构建
+  位级一致复现 stdout_sha256）、信任域独立边界（`docs/trust-domain.md`：验证侧 7 组件不依赖
+  执行侧、私钥只在签名预言机服务端、验证用外部 `--pub`）。
+- **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
+  预言机是当前合理上限。
+
 ## Quick start
 
 ```bash
@@ -876,6 +900,36 @@ lume-verified-agent/
 ├── build/                  # artifacts (manifest.json / agent-plan.json / gate.log)
 └── evidence/               # append-only run evidence (agent dimension)
 ```
+
+# P0 cross-stack canonical golden test (non-ASCII + number format, Python/JS/TS/Rust bit-identical)
+make golden
+
+# P2 attestation: local signing-oracle (Ed25519, private key isolated)
+make demo-attest
+
+# P2 attestation: remote signing-oracle (HTTP, private key server-side, client never touches it)
+make demo-attest-remote
+
+# P1 trust-domain boundary: verify side independent of execution side + private key server-side
+make demo-trust-domain
+
+# P2 generic Evaluator: task registry -> criteria artifact -> plugin pipeline ACCEPT
+make demo-eval-task
+
+# P2 generic Evaluator counter-example: tampered acceptance standard -> REJECT (spec_sha256 mismatch)
+make demo-eval-task-tamper
+
+# P2 real-domain acceptance: new-energy forecast + trading -> independent energy-trading evaluator ACCEPT
+make demo-eval-energy
+
+# P2 real-domain counter-example: data-version drift -> independent evaluator REJECT
+make demo-eval-energy-reject
+
+# P2 third-party independent re-execution: different lume-core build re-produces stdout bit-identically
+make demo-replay-third-party
+
+# P2 third-party counter-example: tampered output -> third-party MISMATCH
+make demo-replay-third-party-reject
 
 ## Data representation note
 

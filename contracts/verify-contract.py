@@ -11,11 +11,14 @@
 返回 0 = 契约满足（CONTRACT INTACT），1 = 违反（CONTRACT BROKEN）。
 """
 import json, sys, hashlib, os
+# 契约 canonical 共享模块（ECMAScript 数字 + ensure_ascii=False，P0-1）
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from canonical import canon as _canon, sha as _canon_sha
 
 def sha(o):
-    # 契约 canonical：sort_keys + 紧凑分隔符（",", ":"）——跨语言可复刻（JS JSON.stringify 对齐）。
-    s = o if isinstance(o, str) else json.dumps(o, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+    # 契约 canonical：sort_keys + 紧凑分隔符 + ensure_ascii=False + ECMAScript 数字
+    # （跨语言可复刻：JS JSON.stringify / Rust serde_json 字面 UTF-8，P0-1 统一）。
+    return _canon_sha(o)
 
 def ev_hash(o):
     # 与现有 lume verify-chain 的事件哈希定义一致：data/output 的 canonical sha256
@@ -274,14 +277,28 @@ def main(evf):
     if rt.get("kind") == "mcp-gateway":
         chk(rt.get("schema") == "lume-unified-tool-call/1", "mcp.schema",
             "unified tool-call schema bound")
-        chk(rt.get("transport") == "jsonrpc-2.0-stdio", "mcp.transport",
-            "MCP-like JSON-RPC 2.0 transport recorded")
+        chk(rt.get("transport") in ("jsonrpc-2.0-stdio", "mcp-1.0-stdio"), "mcp.transport",
+            "MCP-compatible JSON-RPC 2.0 transport recorded")
         stack = (e.get("agent", {}).get("stack") or "")
         chk(bool(stack) and not stack.startswith("lume"), "mcp.stack",
             "external (non-Lume) Agent stack recorded: " + stack)
         tcs = e.get("agent", {}).get("tool_calls") or []
         chk(bool(tcs) and all(t.get("provider") == "mcp-tool-gateway" for t in tcs),
             "mcp.provider", "every tool call went through the MCP tool gateway")
+        # tool_calls 摘要重算（P0-3）：mcp 网关的 input_sha256 == sha(input)、
+        # output_sha256 == sha(output)（对象语义，契约 canonical 与网关 canon 预排序对齐）——
+        # 改工具调用输入/输出即断链。注：lume 栈摘要为「声明/文件哈希」语义，不适用此重算。
+        tc_digest_ok = True; tc_bad = []
+        for tc in tcs:
+            if "input" in tc and "input_sha256" in tc and tc["input"] is not None:
+                if tc["input_sha256"] != sha(tc["input"]):
+                    tc_digest_ok = False; tc_bad.append((tc.get("name", "?") or "?") + ".in")
+            if "output" in tc and "output_sha256" in tc and tc["output"] is not None:
+                if tc["output_sha256"] != sha(tc["output"]):
+                    tc_digest_ok = False; tc_bad.append((tc.get("name", "?") or "?") + ".out")
+        chk(tc_digest_ok, "tool_calls.digest",
+            "mcp tool_call input_sha256/output_sha256 recomputed (contract canonical)"
+            + ("" if tc_digest_ok else " bad=" + ",".join(tc_bad[:4])))
         mc_enf = [d for d in enf.get("decisions", [])]
         chk(len(mc_enf) == len(tcs) and
             all(d.get("tool") == t.get("name") and d.get("authorized") == t.get("authorized")
@@ -291,6 +308,16 @@ def main(evf):
         if denied_mc:
             chk(all((t.get("output") or {}).get("intercepted") is True for t in denied_mc),
                 "mcp.intercept", "DENIED tool calls intercepted before execution (no side effect)")
+        # Stage 1: MCP 握手 + 服务端权限注册表 + 网关侧独立 collector
+        if rt.get("collector") == "gateway-evidence-collector":
+            chk(bool(rt.get("protocol_version")), "mcp.protocol", "MCP protocolVersion negotiated")
+            chk(bool((rt.get("client_info") or {}).get("name")), "mcp.client_info",
+                "clientInfo captured from initialize handshake")
+            chk(rt.get("server_authority") is True, "mcp.server_authority",
+                "scope/permission owned by server tool registry")
+            chk(all(t.get("authority_source") == "server-registry" and
+                    not t.get("authority_violation") for t in tcs if t.get("authorized")),
+                "mcp.authority", "all authorized tool calls from server registry (client self-claim denied)")
     # RP-1 P5 Evidence Replay：环境快照完整 + 捕获时 stdout/gate 基线与 evidence 一致
     rep = e.get("replay")
     if rep:
@@ -392,7 +419,7 @@ def main(evf):
         chk(bool(ts.get("signature")), "ts.signature", "signature present")
         chk(bool(ts.get("public_key")), "ts.public_key", "public key present")
         copy = dict(e); copy.pop("trusted_timestamp", None)
-        recomputed = _sha(_json.dumps(copy, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+        recomputed = _sha(_canon(copy))
         chk(recomputed == ts.get("payload", {}).get("evidence_sha"), "ts.evidence_sha",
             "trusted timestamp evidence_sha recomputes (tamper breaks)")
     # TR-2 可信根：append-only 事件日志（若 evidence.trustroot 标记存在）——由独立 verify 校验

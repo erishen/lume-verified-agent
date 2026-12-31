@@ -1,7 +1,21 @@
 {
   "criteria_id": "analyze-sample-plugins-v1",
-  "task": "plugin-based independent acceptance: numeric metrics + domain rules + independent oracle",
+  "version": "1.0.0",
+  "source": "lume-verified-agent/evaluator/acceptance-plugins.json (contract-side acceptance spec; tamper-evident via spec_sha256)",
+  "spec_sha256": "d72e5993dcbe1f17e8e48ae3e2f8347908815155601c17cf609bdec18172a4d7",
+  "task": "plugin-based independent acceptance: numeric metrics + domain rules + independent oracle + data shape",
   "plugins": [
+    {
+      "module": "data-shape",
+      "config": {
+        "data": "data/sample.lume",
+        "rules": [
+          { "kind": "required_cols", "cols": ["PRODUCTS", "CATEGORIES", "UNITS", "PRICES"], "why": "data source has all expected columns" },
+          { "kind": "row_count", "eq": 5, "why": "sample.lume has exactly 5 rows" },
+          { "kind": "no_nan", "cols": ["UNITS", "PRICES"], "why": "numeric columns finite and non-empty" }
+        ]
+      }
+    },
     {
       "module": "numeric-metrics",
       "config": {

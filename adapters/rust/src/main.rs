@@ -13,14 +13,61 @@ use sha2::{Digest, Sha256};
 use std::fs;
 
 fn sha(o: &Value) -> String {
-    // 契约 canonical：serde_json 默认 BTreeMap（key 排序）+ 紧凑输出（",",":"）
+    // 契约 canonical：键排序（serde_json BTreeMap）+ 紧凑分隔符 + 字面 UTF-8 + ECMAScript 数字
+    // （P0-1：与 Python canonical.py、JS JSON.stringify 对齐，跨语言四栈一致）。
     let s = match o {
         Value::String(s) => s.clone(),
-        _ => serde_json::to_string(o).expect("serialize"),
+        _ => canon(o),
     };
     let mut h = Sha256::new();
     h.update(s.as_bytes());
     format!("{:x}", h.finalize())
+}
+
+// 契约 canonical（ECMAScript 数字格式，复刻 JS JSON.stringify —— P0-1）
+fn ecma_num(v: &Value) -> String {
+    match v {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() { return i.to_string(); }
+            if let Some(u) = n.as_u64() { return u.to_string(); }
+            let f = n.as_f64().expect("f64");
+            if f.is_nan() || f.is_infinite() { panic!("NaN/Infinity not allowed in canonical JSON"); }
+            if f == 0.0 { return "0".to_string(); }               // -0.0 -> 0
+            if f.abs() >= 1e21 || f.abs() < 1e-6 {
+                // 指数：Rust {:e} 最短（如 "1e21"、"1.5e-7"），正指数补 "+"（JS "1e+21"）
+                let e = format!("{:e}", f);
+                if let Some(pos) = e.find('e') {
+                    let (mant, exp) = e.split_at(pos);
+                    let exp = &exp[1..];
+                    if exp.starts_with('-') { return format!("{}e{}", mant, exp); }
+                    return format!("{}e+{}", mant, exp);
+                }
+                e
+            } else {
+                format!("{}", f)  // 十进制最短（1.0->"1"，1e20->"100...0"，与 JS 一致）
+            }
+        }
+        _ => unreachable!("ecma_num only for JSON numbers"),
+    }
+}
+
+fn canon(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => if *b { "true".to_string() } else { "false".to_string() },
+        Value::Number(_) => ecma_num(v),
+        Value::String(s) => serde_json::to_string(s).unwrap(),  // 字面 UTF-8 JSON 转义
+        Value::Array(a) => {
+            let parts: Vec<String> = a.iter().map(canon).collect();
+            "[".to_string() + &parts.join(",") + "]"
+        }
+        Value::Object(m) => {
+            let parts: Vec<String> = m.iter()
+                .map(|(k, v)| serde_json::to_string(k).unwrap() + ":" + &canon(v))
+                .collect();
+            "{".to_string() + &parts.join(",") + "}"
+        }
+    }
 }
 fn sha_str(s: &str) -> String {
     let mut h = Sha256::new();
