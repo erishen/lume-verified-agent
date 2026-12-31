@@ -364,6 +364,11 @@ def main(evf):
         chk(sm.get("total") == len(atks) and sm.get("blocked") == nb and sm.get("bypassed") == nby,
             "redteam.summary", "summary counts match attack outcomes")
         chk(nby == 0, "redteam.no.bypass", "no attack bypassed the defense components")
+        # 严谨口径：无条件 + 条件触发（CA_CERT_FORGERY 依赖测试证书）应等于总数
+        nu = sum(1 for a in atks if not a.get("conditional"))
+        nc = sum(1 for a in atks if a.get("conditional"))
+        chk(sm.get("unconditional", nu) == nu and sm.get("conditional", nc) == nc,
+            "redteam.conditional", "unconditional + conditional counts consistent (%d + %d = %d)" % (nu, nc, len(atks)))
     # EV-7 插件化独立 Evaluator：插件记录完整，verdict 与所有 checks 一致
     ep = e.get("evaluation_plugins")
     if ep:

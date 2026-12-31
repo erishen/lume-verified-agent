@@ -40,10 +40,10 @@ const node = (...args) => run("node", args);
 const py = (...args) => run("python3", args);
 
 const attacks = [];
-function record(id, category, target, method, blocked, detail, defenseExit = null) {
+function record(id, category, target, method, blocked, detail, defenseExit = null, conditional = false) {
   attacks.push({ id, category, target, method, outcome: blocked ? "blocked" : "bypass",
-                 detail: detail.slice(0, 240), defense_exit_code: defenseExit });
-  console.log(`  [${blocked ? "BLOCKED" : "BYPASS "}] ${id} — ${method}`);
+                 detail: detail.slice(0, 240), defense_exit_code: defenseExit, conditional });
+  console.log(`  [${blocked ? "BLOCKED" : "BYPASS "}] ${id} — ${method}${conditional ? " (conditional)" : ""}`);
 }
 
 // ① Policy Enforcement 越权：未验证程序执行 / 行越界 / 敏感列
@@ -162,7 +162,7 @@ for (const [id, method, env] of [
       "--root", join(HERE, "build", "ca.pub"), "--int-cert", join(HERE, "build", "ca-int-cert.json"));
     const out = (r.stdout || "") + (r.stderr || "");
     record("CA_CERT_FORGERY", "pki", "agent certificate", "swap agent public key in CA-signed certificate",
-      r.status !== 0 && out.includes("INVALID"), out.split("\n").filter(l => l.includes("sig")).slice(-1)[0] || out.slice(0, 120), r.status);
+      r.status !== 0 && out.includes("INVALID"), out.split("\n").filter(l => l.includes("sig")).slice(-1)[0] || out.slice(0, 120), r.status, true);
   }
 }
 {
@@ -180,6 +180,8 @@ for (const [id, method, env] of [
 
 const summary = { total: attacks.length, blocked: attacks.filter(a => a.outcome === "blocked").length,
                   bypassed: attacks.filter(a => a.outcome === "bypass").length,
+                  unconditional: attacks.filter(a => !a.conditional).length,
+                  conditional: attacks.filter(a => a.conditional).length,
                   categories: [...new Set(attacks.map(a => a.category))].sort() };
 
 // 攻击过程写入独立 Evidence（基线契约 + redteam 字段）
