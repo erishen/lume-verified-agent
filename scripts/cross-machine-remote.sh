@@ -73,6 +73,10 @@ case "$CMD" in
   root-ca)
     cat "$PUB/root-ca.crt"
     ;;
+  root-ca-fingerprint)
+    # 带外比对用：B 上根 CA 证书的指纹（与 A 侧 pin 的证书指纹应一致）
+    node "$BUNDLE/trustroot/pki.mjs" fingerprint "$PUB/root-ca.crt" | sed 's/^/MARK_CA_FP: /'
+    ;;
   root-crl)
     cat "$PUB/root-ca.crl"
     ;;

@@ -21,6 +21,9 @@
  *   node trustroot/pki.mjs revoke <cert.pem> --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> [--reason keyCompromise]
  *   node trustroot/pki.mjs gen-crl --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> --crl <crl.pem>
  *   node trustroot/pki.mjs verify <cert.pem> --ca <ca.crt> [--crl <crl.pem>] [--pub <pub.pem>] [--at <epoch>]
+ *   node trustroot/pki.mjs fingerprint <cert.pem>                       # sha256(DER)，带外比对用
+ *   node trustroot/pki.mjs enroll --cert <ca.crt> --enrollment <file>  # 记录首次带外登记（指纹 + 时间）
+ *   node trustroot/pki.mjs verify-enrollment --cert <ca.crt> --enrollment <file>  # pin 文件是否仍与登记一致
  *   exit 0 = CERT OK；2 = CERT BROKEN
  */
 import { createHash, X509Certificate, createPublicKey } from "node:crypto";
@@ -295,7 +298,54 @@ if (isMain && cmd === "verify") {
   process.exit(0);
 }
 
+if (isMain && cmd === "fingerprint") {
+  const certFile = argv[1];
+  if (!certFile) { console.error("usage: pki.mjs fingerprint <cert.pem>"); process.exit(2); }
+  const fp = certDerSha256(readFileSync(certFile, "utf8"));
+  console.log(`sha256:${fp}`);
+  process.exit(0);
+}
+
+if (isMain && cmd === "enroll") {
+  const certFile = arg("--cert"), enrollFile = arg("--enrollment");
+  if (!certFile || !enrollFile) { console.error("usage: pki.mjs enroll --cert <ca.crt> --enrollment <file>"); process.exit(2); }
+  const pem = readFileSync(certFile, "utf8");
+  const x = new X509Certificate(pem);
+  const rec = {
+    schema: "lume-pin-enrollment/1",
+    fingerprint: "sha256:" + certDerSha256(pem),
+    subject: x.subject.replace(/\n/g, ","),
+    valid_to: x.validTo,
+    pinned_at: new Date().toISOString(),
+    source: "out-of-band (fingerprint compared between the two machines at first enrollment)",
+  };
+  writeFileSync(enrollFile, JSON.stringify(rec, null, 2));
+  console.log(`ENROLLED — ${rec.fingerprint} (${enrollFile})`);
+  process.exit(0);
+}
+
+if (isMain && cmd === "verify-enrollment") {
+  const certFile = arg("--cert"), enrollFile = arg("--enrollment");
+  if (!certFile || !enrollFile) { console.error("usage: pki.mjs verify-enrollment --cert <ca.crt> --enrollment <file>"); process.exit(2); }
+  let rec, fp;
+  try {
+    rec = JSON.parse(readFileSync(enrollFile, "utf8"));
+    fp = "sha256:" + certDerSha256(readFileSync(certFile, "utf8"));
+  } catch {
+    console.log("ENROLLMENT BROKEN (unreadable cert or enrollment record)"); process.exit(2);
+  }
+  if (rec.schema !== "lume-pin-enrollment/1" || !/^sha256:[0-9a-f]{64}$/.test(rec.fingerprint || "")) {
+    console.log("ENROLLMENT BROKEN (malformed enrollment record)"); process.exit(2);
+  }
+  if (rec.fingerprint !== fp) {
+    console.log(`ENROLLMENT BROKEN (pinned cert fingerprint ${fp} does not match the enrollment record ${rec.fingerprint})`);
+    process.exit(2);
+  }
+  console.log(`ENROLLMENT OK — ${fp} (pinned cert matches the first out-of-band enrollment record)`);
+  process.exit(0);
+}
+
 if (isMain) {
-  console.error("usage: node trustroot/pki.mjs init-ca|issue|revoke|gen-crl|verify ...");
+  console.error("usage: node trustroot/pki.mjs init-ca|init-db|issue|revoke|gen-crl|verify|fingerprint|enroll|verify-enrollment ...");
   process.exit(2);
 }

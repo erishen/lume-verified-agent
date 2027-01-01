@@ -32,6 +32,8 @@
  *      摘要不符 → BROKEN；重新签发 attest.crt（新序列号）→ 重新 OK
  *   M11 OCSP 在线吊销：B 上响应器只绑 127.0.0.1（CA 签响应，带 nonce），A 经 SSH 隧道查询
  *      `OCSP GOOD` / 吊销后即时 `OCSP REVOKED`（无需重拉 CRL）/ 攻击者 issuer → 失败 / 重签 → GOOD
+ *   M12 根 CA 证书指纹带外比对 + enrollment 记录：A/B 两侧指纹一致；首次带外登记记录
+ *      （build/pinned-root-ca.enrollment.json）持久化；负例：pin 证书被替换 / 记录被篡改 → ENROLLMENT BROKEN
  *
  * 用法: node scripts/test-cross-machine.mjs [--remote root@B_HOST]
  */
@@ -487,6 +489,41 @@ tunnel.kill("SIGTERM");
 ssh(`${REMOTE_BASE}/remote.sh ocsp-stop`);
 refetch();
 
+// ── M12: 根 CA 证书指纹带外比对 + enrollment 记录（pin 防替换）──
+const fpA = run("node", ["trustroot/pki.mjs", "fingerprint", join(fetched, "root-ca.crt")]).out.trim();
+const fpBraw = ssh(`${REMOTE_BASE}/remote.sh root-ca-fingerprint`).out;
+const fpB = (fpBraw.match(/MARK_CA_FP:\s*(sha256:[0-9a-f]{64})/) || [])[1] || "";
+assert("M12 root CA cert fingerprint computed independently on A and B matches (out-of-band comparable)",
+  /^sha256:[0-9a-f]{64}$/.test(fpA) && fpA === fpB, `A=${fpA} B=${fpB}`);
+
+const ENROLL = join(HERE, "build", "pinned-root-ca.enrollment.json");
+const enrollExisted = existsSync(ENROLL);
+if (!enrollExisted) {
+  run("node", ["trustroot/pki.mjs", "enroll", "--cert", PIN_CA, "--enrollment", ENROLL]);
+}
+const rvEnroll = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", PIN_CA, "--enrollment", ENROLL]);
+assert("M12 first out-of-band enrollment recorded (fingerprint + pinned_at) and pinned cert still matches it",
+  existsSync(ENROLL) && rvEnroll.status === 0 && rvEnroll.out.includes("ENROLLMENT OK") &&
+  JSON.parse(readFileSync(ENROLL, "utf8")).fingerprint === fpA,
+  `existed=${enrollExisted} ${rvEnroll.out.trim()}`);
+
+// M12 负例 1：pin 证书被替换（攻击者 CA）→ 与登记记录不符
+const replacedPin = join(WORK, "replaced-root-ca.crt");
+copyFileSync(attackerCa, replacedPin);
+const rvReplaced = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", replacedPin, "--enrollment", ENROLL]);
+assert("M12 negative: replaced pin cert (attacker CA) → ENROLLMENT BROKEN (fingerprint mismatch)",
+  rvReplaced.status !== 0 && /ENROLLMENT BROKEN/.test(rvReplaced.out) && /does not match/.test(rvReplaced.out),
+  rvReplaced.out.trim());
+
+// M12 负例 2：登记记录被篡改 → BROKEN
+const tamperedEnroll = join(WORK, "tampered-enrollment.json");
+const rec = JSON.parse(readFileSync(ENROLL, "utf8"));
+rec.fingerprint = "sha256:" + "0".repeat(64);
+writeFileSync(tamperedEnroll, JSON.stringify(rec, null, 2));
+const rvEnrollTampered = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", PIN_CA, "--enrollment", tamperedEnroll]);
+assert("M12 negative: tampered enrollment record → ENROLLMENT BROKEN",
+  rvEnrollTampered.status !== 0 && /ENROLLMENT BROKEN/.test(rvEnrollTampered.out), rvEnrollTampered.out.trim());
+
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
 const remotePrivList = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
@@ -534,8 +571,12 @@ const result = {
     ocsp_revoked_rejected: rev2.status === 0 && ocspRevoked.status !== 0 && /OCSP REVOKED/.test(ocspRevoked.out),
     ocsp_attacker_issuer_rejected: ocspAttacker.status !== 0 && /OCSP CHECK FAILED/.test(ocspAttacker.out),
     ocsp_reissued_good: re3.status === 0 && ocspReissued.status === 0 && /OCSP GOOD/.test(ocspReissued.out),
+    pin_fingerprint_out_of_band_match: fpA === fpB && /^sha256:[0-9a-f]{64}$/.test(fpA),
+    pin_enrollment_recorded: existsSync(ENROLL) && rvEnroll.status === 0,
+    pin_replacement_rejected: rvReplaced.status !== 0 && /does not match/.test(rvReplaced.out),
+    pin_enrollment_tamper_rejected: rvEnrollTampered.status !== 0,
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. The first-use root CA pin is additionally recorded in an enrollment file (fingerprint computed independently on both machines and compared out-of-band, persisted across runs; replacing the pinned cert or tampering the record is rejected). Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));
