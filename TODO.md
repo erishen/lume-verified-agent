@@ -129,6 +129,8 @@
 
 ✅（2027-01-01 **执行宿主签名回执 · 证据来源绑定**）：`gateway/execution-receipt.mjs`（执行宿主 Ed25519 对 `{seq, program_sha256, data_sha256, stdout_sha256, exit, gate_verdict, executed_at, host}` 签名，私钥只在网关进程）→ `evidence.execution.receipt`；collector `provenance.binding` 标注 `execution_receipt_present/self_consistent/bound`；验证侧 `attestation/verify-receipt.mjs --pub` 外部执行宿主公钥独立验签（不信任内嵌 `public_key`）——把 **Gateway Observation ↔ Server Execution Record** 绑定为同一次执行。测试：`test-autonomous-gateway.mjs` 21 断言 + `test-cross-domain.mjs` 20 断言（含篡改/伪造回执负例）。
 
+✅（2027-01-01 **执行宿主管理域分离 · 容器化**，`make demo-exec-host-domain`，16/16 断言）：`execute` 拆到独立执行宿主容器（`gateway/execution-host-server.mjs`，`lume-exechost`，私钥只挂载此容器）——网关（Host）`--exec-host-url` 经 HTTP 调用，执行宿主自行重算 program/data/stdout/exit 并签名回执；网关**从不持有签名私钥**（`--exec-key` 未生成）；验证侧外部 `--pub`（`/pubkey` 带外）`verify-receipt` → RECEIPT OK（篡改→BROKEN）；`verify-contract` CONTRACT INTACT + `evaluate-plugins` ACCEPT。脚本 `scripts/test-execution-host-domain.mjs`，产物 `evidence/execution-host-domain/result.json`。**诚实口径**：容器同宿主内核，分离管理域非物理机。
+
 **第三方 Replay（独立环境复核，评审 P2）**：当前 Replay 是受控同环境重放（RP-1），跨机器 / 跨版本位级一致未保证。目标：第三方在**独立环境**重放执行并复核 Evidence。与信任域分离同属「验证机制本身可信」的演进。✅（2026-12-31：`replay/third-party-verify.mjs`——用第三方自己的 lume-core 构建（lume-core-asan 0.17.1，区别于主构建 0.17.5）重放 evidence.source，验证**执行产物位级一致**（stdout_sha256/gate_verdict/exit 复现）；`make demo-replay-third-party`（独立构建位级一致复现 OK）+ `demo-replay-third-party-reject`（篡改输出 → 第三方 MISMATCH）全绿。仍非完整容器镜像/依赖封闭的独立环境，属后续演进。）
 
 **L2b / TEE 不优先（评审 P3）**：在真实外部 Agent 接入、跨语言契约、独立验收（P0 / P1 / P2）未完全闭环前，**不投入 TEE / 远程证明**——评审明确：继续堆叠硬件信任机制边际收益不高。L2a 签名预言机已是当前合理上限。

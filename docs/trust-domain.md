@@ -30,7 +30,7 @@
 | 阶段 | 现状 | 目标 |
 |---|---|---|
 | 1. 签名预言机分离 | 私钥服务端（本地 HTTP，127.0.0.1） | 绑定远端地址/网络隔离（生产） |
-| 2. 执行宿主分离 | sandbox 受限 worker（同宿主） | 容器/WASI 沙箱（独立进程/机器） |
+| 2. 执行宿主分离 | **2027-01-01 容器化执行宿主**（`lume-exechost`，私钥只在执行宿主，回执签名绑定；同宿主内核） | 独立物理机器 / WASI |
 | 3. 验证侧独立进程 | 独立 CLI（同管理域） | 独立机器/管理域（不同信任根） |
 | 4. 不可变存储 | evidence 本地文件 | append-only 存储 / 内容寻址归档（TR-2） |
 
@@ -69,3 +69,17 @@
 **执行宿主签名回执（2027-01-01）**：网关在授权 `execute` 时由执行宿主（`gateway/execution-receipt.mjs`，私钥 `--exec-key` 只在网关进程，chmod 600）对执行记录签名——payload `{seq, program_sha256, data_sha256, stdout_sha256, exit, gate_verdict, executed_at, host}`——写入 `evidence.execution.receipt`；`provenance.binding` 标注 `execution_receipt_present/self_consistent/bound`。验证侧用**外部执行宿主公钥**（`--pub`）独立验签（`attestation/verify-receipt.mjs`），不信任 evidence 内嵌 `public_key`。这把 **Gateway Observation**（seq/授权）与 **Server Execution Record**（程序/数据/stdout/exit/gate）用执行宿主签名绑定为同一次执行。
 
 **诚实口径**：容器在同一宿主内核上——分离的是**管理域**（文件系统/网络/进程命名空间、UID、只读挂载、验证侧 `--network none`），**不是独立物理机器**；跨物理机器的信任根分离（不同主机/不同运维者）仍需真实多机部署。产物 `evidence/cross-domain/result.json`，脚本 `scripts/test-cross-domain.mjs`。
+
+## 5. 执行宿主管理域分离（容器化，2027-01-01，`make demo-exec-host-domain`）
+
+把 `execute` 从网关进程拆到**独立执行宿主容器**（上表阶段 2 的推进）：
+
+| 域 | 形态 | 隔离手段 |
+|---|---|---|
+| **网关（Host）** | `mcp-tool-gateway.mjs --exec-host-url` | 只做策略/观察；**从不持有执行宿主签名私钥**（`--exec-key` 未生成，断言 X4） |
+| **执行宿主** | `node:24-slim` 容器（`lume-exechost`，`127.0.0.1:8736`） | `gateway/execution-host-server.mjs`：`POST /execute` 自行重算 program/data/stdout/exit 并签名回执；`GET /pubkey` 带外公钥；私钥**只挂载到此容器** |
+| **验证侧** | 外部 `--pub`（从 `/pubkey` 带外获取） | `attestation/verify-receipt.mjs` 验签 + 核对 seq/program/stdout/exit/gate |
+
+**结果（16/16 断言）**：X1 执行宿主容器 + `/pubkey` 可达；X2 网关经 HTTP 完成自主闭环（verify REJECT → 修复 → PASS → execute `mean = 27.5`）；X3 回执 `host=execution-host-container`、seq 与网关观察一致、`execution_receipt_bound=true`、公钥与带外 `/pubkey` 一致；X4 网关未生成签名私钥；X5 `verify-receipt --pub` → **RECEIPT OK**；X6 篡改执行记录 → **RECEIPT BROKEN**；X7 `verify-contract` CONTRACT INTACT + `evaluate-plugins --task autonomous-loop` ACCEPT。
+
+**诚实口径**：执行宿主与网关/验证侧是不同容器管理域（文件系统/网络/UID/密钥分离），但仍在同一宿主内核——**不是独立物理机器**；跨物理机器的执行宿主部署仍需真实多机。产物 `evidence/execution-host-domain/result.json`，脚本 `scripts/test-execution-host-domain.mjs`。

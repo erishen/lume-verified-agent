@@ -666,6 +666,9 @@ attack log inside Evidence**:
   并校验 client-event ↔ gateway-observation 绑定；网关授权 `execute` 时由执行宿主签名回执
   （`evidence.execution.receipt`），验证侧 `attestation/verify-receipt.mjs --pub` 用外部执行宿主公钥
   独立验签，绑定 Gateway Observation ↔ Server Execution Record（`test-autonomous-gateway.mjs` 21 断言）。
+- **执行宿主管理域分离（容器化，2027-01-01）**：`make demo-exec-host-domain`——`execute` 拆到独立执行宿主容器
+  （`lume-exechost`，私钥只挂载此容器），网关经 `--exec-host-url` HTTP 调用，执行宿主签名回执，网关从不持有私钥；
+  验证侧外部 `--pub`（`/pubkey` 带外）`verify-receipt` → RECEIPT OK。见 `docs/trust-domain.md` §5。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

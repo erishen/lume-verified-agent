@@ -39,6 +39,9 @@ const programFile = resolve(HERE, arg("--program", "build/external-program.json"
 // 执行宿主签名回执：私钥只在网关进程读取（chmod 600）；验证侧用外部公钥独立验签
 const execKeyFile = resolve(HERE, arg("--exec-key", "build/exec-host.key"));
 const execPubFile = resolve(HERE, arg("--exec-pub", "build/exec-host.pub"));
+// 执行宿主独立管理域（容器/独立机器）：execute 经 HTTP 调用执行宿主，回执由执行宿主私钥签名；
+// 未设置时退回本地执行宿主签名（向后兼容）。
+const execHostUrl = arg("--exec-host-url", "");
 const schemaPath = resolve(HERE, "contracts", "tool-call.schema.json");
 const PROTOCOL_VERSION = "2025-03-26";
 const SCHEMA_ID = "lume-unified-tool-call/1";
@@ -46,7 +49,7 @@ const SERVER_INFO = { name: "lume-verified-mcp-gateway", version: "1.1.0" };
 const CLIENT_AUTHORITY_FIELDS = ["agent_id", "scope", "permission"];
 mkdirSync(dirname(sessionFile), { recursive: true });
 writeFileSync(sessionFile, "");   // 新会话
-const execKeys = ensureExecKey(execKeyFile, execPubFile);
+const execKeys = execHostUrl ? null : ensureExecKey(execKeyFile, execPubFile);
 let lastGateVerdict = null;
 // 参考数据源由服务端准备，外部 Agent 不直接写入数据文件
 if (!existsSync(dataFile)) writeFileSync(dataFile, JSON.stringify([12, 24, 36, 48, 60]));
@@ -190,7 +193,7 @@ function normalizeToolParams(p) {
   };
 }
 
-function handle(req) {
+async function handle(req) {
   const schemaErr = validateRequest(req);
   if (schemaErr) return { jsonrpc: "2.0", id: req?.id ?? null, error: { code: -32600, message: schemaErr } };
 
@@ -218,11 +221,31 @@ function handle(req) {
     : decide(p);
   const authorized = decision === "ALLOW";
   let output, isError = false;
+  let remoteReceipt = null;
+  const prev = existsSync(sessionFile) && readFileSync(sessionFile, "utf8").trim().split("\n").filter(Boolean);
+  const nextSeq = (prev ? prev.length : 0) + 1;
 
   if (!authorized) {
     // 执行前拦截：不调用 hostExec，无副作用
     output = { intercepted: true, decision, tool: p.name, scope: p.scope };
     isError = true;
+  } else if (p.name === "execute" && execHostUrl) {
+    // 执行宿主独立管理域：HTTP 调用执行宿主容器（回执由执行宿主私钥签名）
+    try {
+      const body = { call_id: nextSeq, program: JSON.parse(readFileSync(programFile, "utf8")),
+        data_raw: readFileSync(dataFile, "utf8"), gate_verdict: lastGateVerdict };
+      const r = await fetch(execHostUrl.replace(/\/$/, "") + "/execute", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (!r.ok) { output = { error: j.error || `execution host HTTP ${r.status}`, exit: 1, stdout: "" }; isError = true; }
+      else {
+        output = { stdout: j.stdout, exit: j.exit, ...(j.error ? { error: j.error } : {}) };
+        remoteReceipt = j.receipt || null;
+      }
+    } catch (e) {
+      output = { error: `execution host unreachable: ${e.message}`, exit: 1, stdout: "" };
+      isError = true;
+    }
   } else {
     try {
       output = hostExec(p);
@@ -236,7 +259,7 @@ function handle(req) {
   if (p.name === "machine_verify" && output.verdict) lastGateVerdict = output.verdict;
 
   const record = {
-    seq: 0,                       // 由 session 写入时编号
+    seq: nextSeq,                 // 由 session 写入时编号
     name: p.name, provider: "mcp-tool-gateway", permission: p.permission,
     agent_id: p.agent_id, stack: p.stack, policy: p.policy,
     scope: p.scope, authority_source: p.mcp_mode ? "server-registry" : "legacy-client",
@@ -245,21 +268,23 @@ function handle(req) {
     input_sha256: sha(p.input || {}), output_sha256: sha(output),
     output, isError,
   };
-  const prev = existsSync(sessionFile) && readFileSync(sessionFile, "utf8").trim().split("\n").filter(Boolean);
-  record.seq = (prev ? prev.length : 0) + 1;
   // 执行宿主签名回执：把 Gateway Observation（seq/授权）与 Server Execution Record（程序/数据/stdout/exit/gate）绑定
   if (p.name === "execute" && authorized) {
-    const progNow = JSON.parse(readFileSync(programFile, "utf8"));
-    record.execution_receipt = signExecutionReceipt(execKeys.priv, execKeys.pub, {
-      seq: record.seq,
-      program_sha256: sha(canon(progNow)),
-      data_sha256: sha(readFileSync(dataFile, "utf8")),
-      stdout_sha256: sha(String(output.stdout || "")),
-      exit: output.exit ?? (isError ? 1 : 0),
-      gate_verdict: lastGateVerdict,
-      executed_at: new Date().toISOString(),
-      host: "gateway-tool-host",
-    });
+    if (remoteReceipt) {
+      record.execution_receipt = remoteReceipt;   // 执行宿主容器签名（私钥只在执行宿主）
+    } else if (execKeys) {
+      const progNow = JSON.parse(readFileSync(programFile, "utf8"));
+      record.execution_receipt = signExecutionReceipt(execKeys.priv, execKeys.pub, {
+        seq: record.seq,
+        program_sha256: sha(canon(progNow)),
+        data_sha256: sha(readFileSync(dataFile, "utf8")),
+        stdout_sha256: sha(String(output.stdout || "")),
+        exit: output.exit ?? (isError ? 1 : 0),
+        gate_verdict: lastGateVerdict,
+        executed_at: new Date().toISOString(),
+        host: "gateway-tool-host",
+      });
+    }
   }
   appendFileSync(sessionFile, JSON.stringify(record) + "\n");
   return {
@@ -299,7 +324,7 @@ for await (const line of rl) {
   if (!line.trim()) continue;
   let req;
   try { req = JSON.parse(line); } catch { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }) + "\n"); continue; }
-  const res = handle(req);
+  const res = await handle(req);
   if (res) process.stdout.write(JSON.stringify(res) + "\n");
 }
 writeEvidence("stdin-EOF");
