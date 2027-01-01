@@ -59,7 +59,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -636,6 +636,9 @@ demo-mcp-sdk:
 	@node scripts/test-mcp-sdk.mjs
 
 # 跨物理机器信任根分离（本机执行侧 ↔ 腾讯云独立验证侧；需 SSH 免密到 --remote 主机）
+l5-report: ## L5 证据驱动的自评报告（读 evidence/*/result.json → evidence/l5-report.json）
+	node scripts/l5-report.mjs
+
 demo-cross-machine:
 	@echo "Cross-physical-machine trust-root separation: local exec-host key vs Tencent Cloud attestation/TS keys + isolated verifier"
 	@node scripts/test-cross-machine.mjs

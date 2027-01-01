@@ -695,6 +695,9 @@ attack log inside Evidence**:
   证书链 + 有效期 + 摘要校验；CA 数据库 + `root-ca.crl` 吊销（`-crl_check` 拒绝被吊销叶子证书）；
   46/46 断言（篡改/密钥轮换/错误 pin/根密钥轮换/过期/攻击者 CA/CA 轮换/吊销/攻击者 CRL 负例全 BROKEN）。
   见 `docs/cross-machine.md` 与 `docs/trust-domain.md` §9。
+- **L5 证据驱动自评（2027-01-01）**：`make l5-report`（`scripts/l5-report.mjs`）读取 `evidence/<demo>/result.json`，
+  汇总 L5 八个子项的证据状态 → `evidence/l5-report.json`；8/8 全绿但**评级保持 Partial**，
+  边界（独立运维者 / 硬件信任根 / 硬件 TEE / TOFU pin / 无公网 OCSP / 无第三方 CA）见 `docs/l5-assessment.md`。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 
