@@ -32,11 +32,26 @@ export function collectEvidence(opts) {
     input_sha256: r.input_sha256, output_sha256: r.output_sha256,
     output: r.output, decision: r.decision, stack: r.stack,
     authority_source: r.authority_source, authority_violation: r.authority_violation || false,
+    provenance: "client-event",   // 客户端请求的调用（声明输入，不单独可信）
   }));
   const decisions = records.map(r => ({
     seq: r.seq, tool: r.name, scope: r.scope, decision: r.decision,
     authorized: r.authorized, authority_source: r.authority_source,
+    provenance: "gateway-observation",   // 网关自己记录的授权判定
   }));
+  // 证据来源绑定校验：每条 client-event 调用都必须有一条同 seq/同名/同判定的 gateway-observation
+  const obsBySeq = new Map(records.map(r => [r.seq, r]));
+  const matchObs = toolCalls.map(t => {
+    const o = obsBySeq.get(t.seq);
+    return Boolean(o && o.name === t.name && o.authorized === t.authorized && o.decision === t.decision);
+  });
+  const provenanceBinding = {
+    tool_calls: toolCalls.length,
+    gateway_observations: decisions.length,
+    server_execution_record_present: Boolean(records.find(r => r.name === "execute")),
+    client_event_matches_gateway_observation: matchObs.every(Boolean),
+    binding_ok: matchObs.every(Boolean) && toolCalls.length === decisions.length,
+  };
 
   const program = JSON.parse(readFileSync(opts.programFile, "utf8"));
   const progSrc = canon(program);
@@ -116,6 +131,16 @@ export function collectEvidence(opts) {
       server_authority: true,
     },
     chain: { source_sha256: progSha, gate_verdict: verdict, execution_run_id: `run-mcp-${Date.now()}` },
+    provenance: {
+      schema: "lume-evidence-provenance/1",
+      layers: {
+        client_event: "agent.tool_calls — tool calls as requested by the client Agent (declared inputs; not trusted alone)",
+        gateway_observation: "enforcement.decisions — gateway-recorded per-call authorization decisions (server registry authority)",
+        server_execution_record: "output + chain + build — server-side execution results (exit/stdout_sha256/program_sha256)",
+        independent_evaluation: "evaluation_plugins — evaluator's independent recomputation (written separately, not by the gateway)",
+      },
+      binding: provenanceBinding,
+    },
     ran_at: new Date().toISOString(),
   };
   mkdirSync(dirname(opts.evidenceFile), { recursive: true });

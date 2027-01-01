@@ -213,10 +213,10 @@ try {
     },
     honest_scope: "Containers on the same host kernel — separate admin domains (filesystem/network/process namespaces, UID, read-only mounts, no-network verifier) but not separate physical machines.",
   };
-  mkdirSync(join(HERE, "evidence"), { recursive: true });
-  writeFileSync(join(HERE, "evidence", "cross-domain.json"), JSON.stringify(result, null, 2));
+  mkdirSync(join(HERE, "evidence", "cross-domain"), { recursive: true });
+  writeFileSync(join(HERE, "evidence", "cross-domain", "result.json"), JSON.stringify(result, null, 2));
   console.log(`\n${pass} passed, ${fail} failed`);
-  console.log(`  result artifact: evidence/cross-domain.json`);
+  console.log(`  result artifact: evidence/cross-domain/result.json`);
 } finally {
   docker(["rm", "-f", ORACLE_NAME]);
 }

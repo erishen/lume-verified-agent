@@ -96,6 +96,14 @@ const evFile = join(HERE, "evidence", "auto-gateway.json");
 if (has(evFile)) {
   const ev = JSON.parse(readF(evFile, "utf8"));
   assert("E3 collector independent (server-authority, not self-report)", ev.runtime?.collector === "gateway-evidence-collector" && ev.runtime?.server_authority === true);
+  assert("E3 provenance layers labeled (client-event / gateway-observation / server-execution-record / independent-evaluation)",
+    ev.provenance?.schema === "lume-evidence-provenance/1" &&
+    ev.agent?.tool_calls?.every(t => t.provenance === "client-event") &&
+    ev.enforcement?.decisions?.every(d => d.provenance === "gateway-observation") &&
+    Object.keys(ev.provenance?.layers || {}).length === 4);
+  assert("E3 provenance binding: every client event matches a gateway observation",
+    ev.provenance?.binding?.binding_ok === true && ev.provenance?.binding?.client_event_matches_gateway_observation === true,
+    JSON.stringify(ev.provenance?.binding));
   assert("E3 retry recorded (self-repaired after machine feedback)", String(ev.agent?.retry || "").includes("self-repaired"));
   const mv = (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify");
   assert("E1 multi-round verify", mv.length >= 2, `got ${mv.length}`);

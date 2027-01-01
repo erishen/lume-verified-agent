@@ -1,14 +1,14 @@
 {
-  "baseline": "lume-verified-agent-contracts/1.1.0",
-  "frozen_at": "2026-12-30",
+  "baseline": "lume-verified-agent-contracts/1.1.1",
+  "frozen_at": "2027-01-01",
   "evidence_contract": "lume-agent-evidence/1.0",
   "tool_call_schema": "lume-unified-tool-call/1",
   "compatibility": "additive-only-within-1.x",
   "files": {
-    "contracts/evidence.schema.json": "e5c6efd316e70a976b151afad6a29321237f556107372b975cb275497078bbb9",
+    "contracts/evidence.schema.json": "d3cc7191d7230615b3f0e06f94db14dbdef2760faa45ee8190e14ecaa2414656",
     "contracts/tool-call.schema.json": "d8660037fb7498cf71ecbec1be4b7e4283738f233ffb47afe951243ae7a2c356",
-    "contracts/chain-invariants.md": "9fcd51070cd73d34c17e0828a124a7a2d8f201787adb090221d16581eea0d985",
-    "contracts/verify-contract.py": "072b76b6375884d4f3c5ac943f6ee06de5a0784a8cb559ef8b830fc668adb242",
+    "contracts/chain-invariants.md": "b71a48530c072e5a38b020d6ce3250d47c3b99ea5ebe6aa74162f9ac683ac46e",
+    "contracts/verify-contract.py": "af7f8ee3cd3a4bf580da706cc07593ebb6a0525dcda434abaa10823e2809d665",
     "contracts/fuzz-contract.mjs": "e64b04b8c9bc83c7726f9b433ca83164959a4bcb6e481fc3e582e6b9942cc105"
   },
   "invariant_families": {

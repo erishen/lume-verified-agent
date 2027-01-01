@@ -62,4 +62,4 @@
 | C7 无 `--pub` → 拒绝（exit 2） | ✓ |
 | C8 bundle / 验证容器无执行侧代码、无私钥 | ✓ |
 
-**诚实口径**：容器在同一宿主内核上——分离的是**管理域**（文件系统/网络/进程命名空间、UID、只读挂载、验证侧 `--network none`），**不是独立物理机器**；跨物理机器的信任根分离（不同主机/不同运维者）仍需真实多机部署。产物 `evidence/cross-domain.json`，脚本 `scripts/test-cross-domain.mjs`。
+**诚实口径**：容器在同一宿主内核上——分离的是**管理域**（文件系统/网络/进程命名空间、UID、只读挂载、验证侧 `--network none`），**不是独立物理机器**；跨物理机器的信任根分离（不同主机/不同运维者）仍需真实多机部署。产物 `evidence/cross-domain/result.json`，脚本 `scripts/test-cross-domain.mjs`。
