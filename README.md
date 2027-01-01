@@ -687,6 +687,10 @@ attack log inside Evidence**:
   Client/Server + StdioClientTransport/StdioServerTransport 承担协议层，复用同一参考策略/证据运行时；
   11/11 断言（含 CONTRACT INTACT、provenance + 回执、Evaluator ACCEPT、客户端日志交叉校验、spoof/deny 负例）。
   见 `docs/mcp-sdk.md`。诚实口径：非生产级 MCP server（无 OAuth/resources/prompts）。
+- **跨物理机器信任根分离（2027-01-01）**：`make demo-cross-machine`——本机 macOS（执行侧，exec-host 私钥
+  只在 A）↔ 腾讯云 `B_HOST`（独立验证侧 + 信任根，attestation/TS 私钥只在 B）；带外公钥注册与轮换、
+  无网络 + nobody + 只读 bundle 隔离验证，26/26 断言（篡改/密钥轮换负例全 BROKEN）。
+  见 `docs/cross-machine.md` 与 `docs/trust-domain.md` §9。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

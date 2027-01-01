@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# cross-machine-remote.sh — 跨物理机器信任根分离：远端（腾讯云）信任根与隔离验证侧。
+#
+# 由 scripts/test-cross-machine.mjs 通过 SSH 部署并调用。
+# 信任根私钥（attest.key / ts.key）只在此物理机 /opt/lume-crossmachine/trustroot/private（0700 root）；
+# 执行宿主私钥只在执行侧物理机（本机），此机只通过带外注册其公钥（exec-keys.json）。
+# 验证在无网络（unshare -n）+ nobody（uid 65534）+ 只读 bundle 的隔离进程中执行。
+set -euo pipefail
+
+BASE=/opt/lume-crossmachine
+PRIV=$BASE/trustroot/private
+PUB=$BASE/trustroot/public
+RUN=$BASE/run
+BUNDLE=$RUN/bundle
+LOG=$RUN/append-log.jsonl
+STORE=$RUN/store
+CMD=${1:-}
+
+case "$CMD" in
+  init)
+    mkdir -p "$PRIV" "$PUB" "$BUNDLE" "$(dirname "$LOG")" "$STORE"
+    chmod 700 "$PRIV"; chmod 755 "$PUB" "$BUNDLE" "$STORE"
+    [ -d "$LOG" ] && rmdir "$LOG" 2>/dev/null || true
+    [ -f "$PRIV/attest.key" ] || node "$BUNDLE/attestation/keygen.mjs" -k "$PRIV/attest.key" -p "$PUB/attest.pub"
+    [ -f "$PRIV/ts.key" ] || node "$BUNDLE/trustroot/trusted-ts.mjs" keygen -k "$PRIV/ts.key" -p "$PUB/ts.pub"
+    chmod 600 "$PRIV/attest.key" "$PRIV/ts.key"
+    chmod 444 "$PUB/attest.pub" "$PUB/ts.pub"
+    [ -f "$PUB/exec-keys.json" ] || echo '{"keys":{}}' > "$PUB/exec-keys.json"
+    chmod 444 "$PUB/exec-keys.json"
+    # 每轮实验清理上一轮的 evidence / append-log / read-only store（信任根密钥保留）
+    rm -f "$RUN/evidence.json" "$RUN/evidence-tampered.json" "$RUN/evaluated.json" "$LOG"
+    rm -rf "$STORE"/*
+    echo "MARK_INIT: $(hostname) $(cat /etc/machine-id)"
+    ;;
+  register-exec-pub)
+    # 带外注册执行侧公钥：公钥由执行侧物理机经 SSH/SCP 单独传输（私钥从不离开执行侧）
+    PUBFILE=$2; KEYID=$3
+    node -e '
+      const fs=require("fs");
+      const p=process.argv[1], id=process.argv[2], pub=fs.readFileSync(process.argv[3],"utf8");
+      const f="/opt/lume-crossmachine/trustroot/public/exec-keys.json";
+      fs.chmodSync(f,0o644);
+      const k=JSON.parse(fs.readFileSync(f,"utf8"));
+      // 轮换：旧 active 标 rotated
+      for (const [kid,v] of Object.entries(k.keys)) if (v.status==="active") { v.status="rotated"; v.rotated_at=new Date().toISOString(); }
+      k.keys[id]={status:"active",public_key:pub.trim(),created_at:new Date().toISOString()};
+      fs.writeFileSync(f,JSON.stringify(k,null,2)); fs.chmodSync(f,0o444);
+      console.log("MARK_REGISTER:",id,"active");
+    ' "$PUB" "$KEYID" "$PUBFILE"
+    ;;
+  sign)
+    # 验证侧信任根私钥签 attestation + 可信时间戳；执行侧从不接触这些私钥
+    EV=$2
+    # attestationPayload 与 trusted_timestamp 各自排除对方附加字段，两者顺序无关
+    node "$BUNDLE/attestation/signing-oracle.mjs" sign "$EV" --key "$PRIV/attest.key" --pub "$PUB/attest.pub" -o "$EV"
+    node "$BUNDLE/trustroot/trusted-ts.mjs" stamp "$EV" --key "$PRIV/ts.key" --pub "$PUB/ts.pub"
+    chmod 444 "$EV"
+    echo "MARK_SIGN: attestation + trusted_timestamp signed by remote trust root"
+    ;;
+  verify)
+    # 隔离验证：无网络 + nobody + 只读 bundle + 无执行侧代码/无私钥
+    EV=$2
+    chmod 644 "$EV"
+    chmod -R a+rX "$BUNDLE"; find "$BUNDLE" -type f -exec chmod 444 {} +
+    chmod 755 "$PUB"; chmod 444 "$PUB"/*
+    # 隔离进程（nobody 65534）需要写 evaluated.json / append-log.jsonl / store，但不接触任何私钥
+    chmod 777 "$RUN"; touch "$LOG" "$RUN/evaluated.json"
+    chown -R 65534:65534 "$LOG" "$RUN/evaluated.json" "$STORE"
+    OUT=$(unshare -n setpriv --reuid=65534 --regid=65534 --clear-groups bash -c '
+      cd /opt/lume-crossmachine/run
+      echo "==ISOLATED UID=$(id -u) NET=$(readlink /proc/self/ns/net)=="
+      python3 bundle/contracts/verify-contract.py evidence.json | tail -1
+      node bundle/attestation/verify-attestation.mjs verify evidence.json --pub /opt/lume-crossmachine/trustroot/public/attest.pub | tail -1
+      node bundle/attestation/verify-receipt.mjs verify evidence.json --keyring /opt/lume-crossmachine/trustroot/public/exec-keys.json | tail -1
+      node bundle/trustroot/trusted-ts.mjs verify evidence.json --pub /opt/lume-crossmachine/trustroot/public/ts.pub | head -1
+      node bundle/evaluator/evaluate-plugins.mjs /opt/lume-crossmachine/run/evidence.json --task autonomous-loop -o /opt/lume-crossmachine/run/evaluated.json | tail -8
+      node bundle/trustroot/append-log.mjs append append-log.jsonl payload.json | tail -1
+      node bundle/trustroot/evidence-store.mjs write evidence.json --store store | tail -1
+    ')
+    echo "$OUT"
+    echo "$OUT" | grep -q "CONTRACT INTACT" && echo "MARK_CONTRACT OK"
+    echo "$OUT" | grep -q "ATTESTATION OK" && echo "MARK_ATTESTATION OK"
+    echo "$OUT" | grep -q "RECEIPT OK" && echo "MARK_RECEIPT OK"
+    echo "$OUT" | grep -q "ACCEPT" && echo "MARK_EVALUATOR OK"
+    echo "$OUT" | grep -q "trusted-timestamp VALID" && echo "MARK_TS OK"
+    echo "$OUT" | grep -q "appended:" && echo "MARK_APPENDLOG OK"
+    echo "$OUT" | grep -q "stored (read-only)" && echo "MARK_STORE OK"
+    ;;
+  verify-negative)
+    # 负例：在远端隔离验证器上重验被篡改的证据 → 全部 BROKEN
+    EV=$2
+    chmod 644 "$EV"
+    OUT=$(unshare -n setpriv --reuid=65534 --regid=65534 --clear-groups bash -c '
+      cd /opt/lume-crossmachine/run
+      python3 bundle/contracts/verify-contract.py "'"$EV"'" | tail -1
+      node bundle/attestation/verify-attestation.mjs verify "'"$EV"'" --pub /opt/lume-crossmachine/trustroot/public/attest.pub | tail -1
+      node bundle/attestation/verify-receipt.mjs verify "'"$EV"'" --keyring /opt/lume-crossmachine/trustroot/public/exec-keys.json | tail -1
+      node bundle/trustroot/trusted-ts.mjs verify "'"$EV"'" --pub /opt/lume-crossmachine/trustroot/public/ts.pub | tail -1
+    ')
+    echo "$OUT"
+    echo "$OUT" | grep -q "CONTRACT BROKEN" && echo "MARK_NEG_CONTRACT OK"
+    echo "$OUT" | grep -q "ATTESTATION BROKEN" && echo "MARK_NEG_ATTESTATION OK"
+    echo "$OUT" | grep -q "RECEIPT BROKEN" && echo "MARK_NEG_RECEIPT OK"
+    echo "$OUT" | grep -q "evidence_sha MISMATCH" && echo "MARK_NEG_TS OK"
+    ;;
+  verify-keyring-reject)
+    # 负例：轮换 keyring 后，旧 key_id 的回执不再受信（active-only）
+    EV=$2
+    unshare -n setpriv --reuid=65534 --regid=65534 --clear-groups node \
+      "$BUNDLE/attestation/verify-receipt.mjs" verify "$EV" --keyring "$PUB/exec-keys.json" | tail -1 || true
+    ;;
+  keyring-status)
+    cat "$PUB/exec-keys.json"
+    ;;
+  reset-exec-keys)
+    chmod 644 "$PUB/exec-keys.json"; echo '{"keys":{}}' > "$PUB/exec-keys.json"; chmod 444 "$PUB/exec-keys.json"
+    ;;
+  *)
+    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys" >&2
+    exit 2
+    ;;
+esac

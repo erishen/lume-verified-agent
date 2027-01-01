@@ -22,6 +22,7 @@ export function attestationPayload(evidence) {
   const copy = JSON.parse(JSON.stringify(evidence));
   delete copy.signature;
   delete copy.attestation;
+  delete copy.trusted_timestamp;   // 附加背书字段互不参与彼此签名，避免 sign/stamp 顺序循环依赖
   return canon(copy);
 }
 

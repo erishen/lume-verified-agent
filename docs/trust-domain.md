@@ -29,12 +29,12 @@
 
 | 阶段 | 现状 | 目标 |
 |---|---|---|
-| 1. 签名预言机分离 | 私钥服务端（本地 HTTP，127.0.0.1） | 绑定远端地址/网络隔离（生产） |
-| 2. 执行宿主分离 | **2027-01-01 容器化执行宿主**（`lume-exechost`，私钥只在执行宿主，回执签名绑定；同宿主内核） | 独立物理机器 / WASI |
-| 3. 验证侧独立进程 | 独立 CLI（同管理域） | 独立机器/管理域（不同信任根） |
-| 4. 不可变存储 | **2027-01-01 网关证据接入 TR-2**（`mcp-tool-gateway --trustroot`：append-only 日志 + 只读存储 + 可信时间戳；同宿主本地） | 跨机器不可变存储 / 内容寻址归档 |
+| 1. 签名预言机分离 | **2027-01-01 跨物理机器**：attestation/TS 私钥只在腾讯云 B（0700 root），A 从不接触（§9） | 独立 PKI / HSM 托管 |
+| 2. 执行宿主分离 | **2027-01-01 容器化 + 跨物理机器**：`exec-host.key` 只在本机 A，B 只持带外公钥（§5、§9） | WASI / 硬件 TEE |
+| 3. 验证侧独立进程 | **2027-01-01 跨物理机器**：B 上 `unshare -n` + nobody + 只读 bundle 隔离验证（§4、§9） | 硬件 TEE / 第三方运维者 |
+| 4. 不可变存储 | **2027-01-01 网关证据接入 TR-2 + 远端不可变存储**（append-only 日志 + 0444 只读存储，同宿主及腾讯云 B，§7、§9） | 内容寻址归档 / 多副本共识 |
 
-**诚实口径**：验证侧逻辑独立 + 私钥服务端 + 外部公钥已达成；**同宿主/同管理域**仍未消除（同机器、同用户、共享文件系统）。跨机器/跨管理域的信任根分离属后续演进。
+**诚实口径**：验证侧逻辑独立 + 私钥服务端 + 外部公钥已达成；**2027-01-01 跨物理机器信任根分离已落地**（§9，本机 ↔ 腾讯云，两台真实物理机、不同内核/root 域、私钥物理分离）；但跨机传输仍依赖 SSH 凭据（非 HSM / 独立 PKI），远端隔离为 OS 命名空间（非硬件 TEE）。
 
 ## 4. 跨管理域分离（容器化，2027-01-01，`make demo-cross-domain`）
 
@@ -128,3 +128,16 @@
 **结果（9/9 断言）**：L1 客户端日志 4 条调用；L2 `CLIENT LOG OK`；L3 `verify-contract` CONTRACT INTACT + `binding_ok`；L4 伪造客户端调用 → BROKEN；L5 篡改客户端 input_sha256 → BROKEN；L6 网关删掉客户端声称的发过调用 → BROKEN；L7 客户端漏记网关观察到的调用 → BROKEN；L8 DENY 路径两侧一致 → CLIENT LOG OK。
 
 **诚实口径**：客户端日志由客户端进程自己写，能打破「client-event 与 gateway-observation 同源自指」，但**敌意客户端可改写自己的日志**——本机制检测的是两份日志的分歧，**不是客户端侧防篡改**。产物 `evidence/client-log-crosscheck/result.json`，脚本 `scripts/test-client-log-crosscheck.mjs`。
+
+## 9. 跨物理机器信任根分离（2027-01-01，`make demo-cross-machine`）
+
+上表阶段 1–4 此前均为**同宿主内核**的容器管理域分离；本轮在**两台真实物理机**上落地信任根分离：
+
+| 物理机 | 域 | 密钥与信任根 | 隔离 |
+|---|---|---|---|
+| **A：本机 macOS（Darwin arm64）** | 执行侧 | `exec-host.key`（chmod 600，只在 A），签 execution.receipt | 网关 + 工具宿主 |
+| **B：腾讯云 `B_HOST`（Ubuntu x86_64）** | 独立验证侧 + 信任根 | `attest.key` / `ts.key`（0700 root，只在 B）+ `exec-keys.json`（带外注册 A 的 exec-host 公钥，active/rotated/revoked） | `unshare -n`（无网络）+ `setpriv --reuid=65534`（nobody）+ 0444 只读 verify-side bundle（无执行侧代码/无私钥） |
+
+**结果（26/26 断言）**：M1 物理机身份不同（hostname/kernel/machine-id）；M2 私钥分机持有；M3 带外公钥注册 active；M4 B 签 attestation + 可信时间戳；M5 B 隔离验证 CONTRACT INTACT / ATTESTATION OK / RECEIPT OK / VALID / ACCEPT / append-log / store；M6 篡改证据 → 全部 BROKEN；M7 keyring 轮换为攻击者密钥 → 旧回执 RECEIPT BROKEN。
+
+**诚实口径**：两台不同物理机 / 内核 / root 域，执行侧与验证侧私钥物理分离；但跨机传输真实性仍依赖 SSH 主机/用户密钥（非独立 PKI / HSM），远端隔离是 OS 命名空间而非硬件 TEE。详见 `docs/cross-machine.md`，产物 `evidence/cross-machine/result.json`，脚本 `scripts/test-cross-machine.mjs` + `scripts/cross-machine-remote.sh`。

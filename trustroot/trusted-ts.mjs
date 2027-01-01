@@ -41,12 +41,13 @@ if (cmd === "keygen") {
 }
 
 if (cmd === "stamp") {
-  const evFile = argv.find((a, i) => i > 0 && a.endsWith(".json") && argv[i - 1] !== "--key" && argv[i - 1] !== "-o");
+  const evFile = argv.find((a, i) => i > 0 && a.endsWith(".json") && argv[i - 1] !== "--key" && argv[i - 1] !== "-o" && argv[i - 1] !== "--pub");
   const key = arg("--key", join(HERE, "build", "ts.key"));
+  const pubFile = arg("--pub", ""); // 公钥与私钥分目录存放时显式指定
   const out = arg("-o", evFile);
   const evidence = JSON.parse(readFileSync(evFile, "utf8"));
   const priv = readFileSync(key, "utf8");
-  const pub = readFileSync(key.replace(/\.key$/, ".pub"), "utf8");
+  const pub = readFileSync(pubFile || key.replace(/\.key$/, ".pub"), "utf8");
   const payload = { evidence_sha: sha(canon(evidence)), timestamp: new Date().toISOString(), nonce: randomBytes(4).toString("hex") };
   const signature = sign(null, Buffer.from(JSON.stringify(payload), "utf8"), createPrivateKey(priv)).toString("hex");
   evidence.trusted_timestamp = { key_id: "ts-key-1", payload, signature, public_key: pub };

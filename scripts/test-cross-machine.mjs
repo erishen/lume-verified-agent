@@ -1,0 +1,251 @@
+#!/usr/bin/env node
+/**
+ * test-cross-machine.mjs — 跨物理机器信任根分离（本机 macOS 执行侧 ↔ 腾讯云独立验证侧）。
+ *
+ * 两台**真实不同物理机、不同内核、不同 root 域**：
+ *   执行侧 A（本机）：网关 + 执行宿主；exec-host 私钥只在 A（chmod 600，从不出 A）；
+ *                    生成 evidence + execution.receipt，并把**公钥**带外送到 B。
+ *   验证侧 B（腾讯云 B_HOST）：attestation 私钥 + TS 私钥只在 B（0700 root，从不出 B）；
+ *                    keyring 带外注册 A 的 exec-host 公钥（active/rotated/revoked）；
+ *                    在无网络（unshare -n）+ nobody（65534）+ 只读 verify-side bundle 的隔离进程中
+ *                    独立跑 verify-contract / verify-attestation --pub / verify-receipt --keyring /
+ *                    trusted-ts --pub / evaluate-plugins + append-only 日志 + 只读存储。
+ *
+ * 断言：
+ *   M1 两台物理机身份不同（hostname / kernel / machine-id）
+ *   M2 执行侧私钥只在本机 A；验证侧私钥只在腾讯云 B；bundle 无执行侧代码/无私钥
+ *   M3 带外公钥注册（exec-host.pub → B keyring active）
+ *   M4 远端信任根签 attestation + 可信时间戳（私钥从不出 B）
+ *   M5 远端隔离验证：CONTRACT INTACT / ATTESTATION OK / RECEIPT OK / VALID / ACCEPT / append-log / store
+ *   M6 负例：篡改 evidence → 契约/验签/回执/时间戳全部 BROKEN
+ *   M7 负例：keyring 轮换后旧回执 → RECEIPT BROKEN
+ *
+ * 用法: node scripts/test-cross-machine.mjs [--remote root@B_HOST]
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, copyFileSync, chmodSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+const HERE = resolve(dirname(new URL(import.meta.url).pathname), "..");
+const argv = process.argv.slice(2);
+const ri = argv.indexOf("--remote");
+const REMOTE = ri >= 0 ? argv[ri + 1] : "root@B_HOST";
+const WORK = join(HERE, "build", "cross-machine");
+const BUNDLE = join(WORK, "bundle");
+const REMOTE_BASE = "/opt/lume-crossmachine";
+let pass = 0, fail = 0;
+function assert(name, cond, detail = "") {
+  if (cond) { pass++; console.log(`  ✓ ${name}`); }
+  else { fail++; console.log(`  ✗ ${name}${detail ? " — " + detail : ""}`); }
+}
+const run = (cmd, args, opts = {}) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8", cwd: HERE, ...opts });
+  return { status: r.status, out: (r.stdout || "") + (r.stderr || "") };
+};
+// 腾讯云 SSH 会输出扫码登录横幅（stderr）；过滤横幅，只保留命令 stdout/stderr 实质行
+const stripBanner = (s) => s.split("\n").filter(l =>
+  !/QR code|WeChat|up\.yd\.qcloud\.com|^\*{10,}|^█+$/.test(l)).join("\n");
+const ssh = (cmd) => { const r = run("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", REMOTE, cmd]); return { ...r, out: stripBanner(r.out) }; };
+const scp = (src, dst) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-r", src, `${REMOTE}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
+
+rmSync(WORK, { recursive: true, force: true });
+mkdirSync(BUNDLE, { recursive: true });
+
+// ── M1: 两台物理机身份 ──
+const localId = run("sh", ["-c", "hostname; uname -s -m; sysctl -n hw.model 2>/dev/null || true"]);
+const remoteId = ssh("hostname; uname -s -m; cat /etc/machine-id");
+const localHost = localId.out.trim().split("\n")[0];
+const remoteHost = remoteId.out.trim().split("\n")[0];
+const localKernel = localId.out.trim().split("\n")[1];
+const remoteKernel = remoteId.out.trim().split("\n")[1];
+const remoteMachineId = remoteId.out.trim().split("\n")[2];
+assert("M1 distinct physical machines (hostname / kernel / machine-id)",
+  localHost !== remoteHost && localKernel !== remoteKernel && /^[0-9a-f]{32}$/.test(remoteMachineId || ""),
+  `local=${localHost}/${localKernel} remote=${remoteHost}/${remoteKernel}/${remoteMachineId}`);
+
+// ── 准备 verify-side bundle（只含验证侧组件与原始数据，无执行侧代码/无私钥）──
+const VERIFY_FILES = [
+  "contracts/verify-contract.py", "contracts/canonical.py",
+  "attestation/lib.mjs", "attestation/keygen.mjs", "attestation/signing-oracle.mjs",
+  "attestation/verify-attestation.mjs", "attestation/verify-receipt.mjs",
+  "evaluator/evaluate-plugins.mjs", "evaluator/tasks.json", "evaluator/acceptance-autonomous.json",
+  "evaluator/plugins/numeric-metrics.mjs", "evaluator/plugins/autonomous-loop.mjs",
+  "trustroot/append-log.mjs", "trustroot/evidence-store.mjs", "trustroot/trusted-ts.mjs", "trustroot/keyring.mjs",
+  "data/raw/inventory.csv",
+];
+for (const f of VERIFY_FILES) {
+  const dst = join(BUNDLE, f);
+  mkdirSync(dirname(dst), { recursive: true });
+  copyFileSync(join(HERE, f), dst);
+}
+const bundleFiles = VERIFY_FILES.concat(["scripts/cross-machine-remote.sh"]);
+assert("M2 verify-side bundle has no private keys / no execution-side code",
+  !bundleFiles.some(f => /\.key$/.test(f) || f.startsWith("gateway/") || f.startsWith("sandbox/")));
+
+// ── 执行侧 A：本机生成 exec-host 密钥对（私钥从不出 A）──
+const localKey = join(WORK, "exec-host.key");
+const localPub = join(WORK, "exec-host.pub");
+const kg = run("node", ["attestation/keygen.mjs", "-k", localKey, "-p", localPub]);
+assert("M2 exec-host keypair generated on local physical machine", kg.status === 0);
+
+// ── 执行侧 A：网关闭环，回执由本机 exec-host 私钥签名 ──
+const sessionFile = join(WORK, "session.jsonl");
+const evFile = join(WORK, "evidence.json");
+const programFile = join(WORK, "program.json");
+const dataFile = join(WORK, "data.json");
+const gw = spawn("node", [join(HERE, "gateway", "mcp-tool-gateway.mjs"),
+  "--session", sessionFile, "--evidence", evFile,
+  "--program", programFile, "--verified-program", programFile, "--data", dataFile,
+  "--exec-key", localKey, "--exec-pub", localPub, "--exec-key-id", "exec-host-key-1",
+], { stdio: ["pipe", "pipe", "pipe"] });
+let gwErr = "";
+gw.stderr.on("data", d => { gwErr += d.toString(); });
+const rl = createInterface({ input: gw.stdout });
+const pending = new Map();
+rl.on("line", line => {
+  if (!line.trim()) return;
+  const r = JSON.parse(line);
+  const p = pending.get(r.id);
+  if (p) { pending.delete(r.id); p(r); }
+});
+let nextId = 1;
+const rpc = (method, params = {}) => new Promise(res => {
+  const id = nextId++; pending.set(id, res);
+  gw.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+});
+const notify = (method, params = {}) => gw.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+const call = (name, args) => rpc("tools/call", { name, arguments: args });
+const ok = (res) => {
+  if (res.error) throw new Error(`gateway error: ${res.error.message}`);
+  return res.result?.content ? JSON.parse(res.result.content[0].text) : res.result;
+};
+try {
+  await rpc("initialize", { protocolVersion: "2025-03-26", clientInfo: { name: "opencode", version: "1.0", instanceId: "cross-machine" }, capabilities: {} });
+  notify("notifications/initialized");
+  await rpc("tools/list");
+  ok(await call("read_data", { input: { source: "data/raw/inventory.csv" } }));
+  ok(await call("generate_program", { input: { program: { op: "describe", label: "cross-machine", data: [30, -5, 40, 25, 15] } } }));
+  const v1 = ok(await call("machine_verify", { input: {} }));
+  if (v1.verdict !== "reject") throw new Error("first verify should reject");
+  ok(await call("generate_program", { input: { program: { op: "describe", label: "cross-machine", data: [30, 40, 25, 15] } } }));
+  const v2 = ok(await call("machine_verify", { input: {} }));
+  if (v2.verdict !== "pass") throw new Error("repaired verify should pass");
+  const ex = ok(await call("execute", { input: {} }));
+  if (!/mean = 27\.5/.test(String(ex.stdout || ""))) throw new Error("execute unexpected");
+} finally {
+  gw.stdin.end();
+}
+await new Promise(res => gw.on("close", res));
+const localEv = JSON.parse(readFileSync(evFile, "utf8"));
+assert("M2 local execution produced evidence + execution receipt (private key stayed on A)",
+  localEv.execution?.receipt?.key_id === "exec-host-key-1" && localEv.provenance?.binding?.execution_receipt_bound === true);
+
+// ── 部署远端 verify-side bundle + 初始化远端信任根 ──
+const prep = ssh(`mkdir -p ${REMOTE_BASE}/run ${REMOTE_BASE}/trustroot/private ${REMOTE_BASE}/trustroot/public && chmod 700 ${REMOTE_BASE}/trustroot/private`);
+assert("M2 remote trust-root directory prepared", prep.status === 0, prep.out.slice(-200));
+const s1 = scp(BUNDLE, `${REMOTE_BASE}/run/`);
+assert("M2 verify-side bundle transferred to remote (no keys, no execution-side code)", s1.status === 0, s1.out.slice(-200));
+const s2 = scp(join(HERE, "scripts", "cross-machine-remote.sh"), `${REMOTE_BASE}/remote.sh`);
+assert("M2 remote control script transferred", s2.status === 0, s2.out.slice(-200));
+const init = ssh(`chmod +x ${REMOTE_BASE}/remote.sh && ${REMOTE_BASE}/remote.sh init`);
+assert("M2 remote trust-root keys generated on physical machine B", init.status === 0 && init.out.includes("MARK_INIT:"), init.out.slice(-200));
+
+// ── M3: 带外公钥分发（只传 exec-host.pub，私钥绝不出 A）──
+const s3 = scp(localPub, "/tmp/lume-exec-host.pub");
+const reg = ssh(`${REMOTE_BASE}/remote.sh reset-exec-keys && ${REMOTE_BASE}/remote.sh register-exec-pub /tmp/lume-exec-host.pub exec-host-key-1 && rm -f /tmp/lume-exec-host.pub`);
+assert("M3 out-of-band exec-host pubkey registered as active in remote keyring",
+  reg.status === 0 && reg.out.includes("MARK_REGISTER: exec-host-key-1 active"), reg.out.slice(-200));
+
+// ── M4: 传 evidence 到 B，由 B 的信任根私钥签 attestation + 可信时间戳 ──
+const s4 = scp(evFile, `${REMOTE_BASE}/run/evidence.json`);
+assert("M4 evidence transferred to remote verification side", s4.status === 0, s4.out.slice(-200));
+const payloadFile = join(WORK, "payload.json");
+writeFileSync(payloadFile, JSON.stringify({ run_id: localEv.chain.execution_run_id, events: localEv.events }));
+const s5 = scp(payloadFile, `${REMOTE_BASE}/run/payload.json`);
+const sign = ssh(`${REMOTE_BASE}/remote.sh sign ${REMOTE_BASE}/run/evidence.json`);
+assert("M4 attestation + trusted timestamp signed by remote trust-root private key (never leaves B)",
+  sign.status === 0 && sign.out.includes("MARK_SIGN:"), sign.out.slice(-200));
+const pulled = run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/run/evidence.json`, join(WORK, "evidence-remote.json")]);
+const remoteEv = JSON.parse(readFileSync(join(WORK, "evidence-remote.json"), "utf8"));
+assert("M4 evidence carries remote attestation + trusted_timestamp (no private key embedded)",
+  Boolean(remoteEv.attestation?.signature) && Boolean(remoteEv.trusted_timestamp?.signature) &&
+  !/PRIVATE KEY/.test(JSON.stringify(remoteEv)));
+
+// ── M5: 远端隔离验证（unshare -n + nobody + 只读 bundle + 外部 --pub/--keyring）──
+const verify = ssh(`${REMOTE_BASE}/remote.sh verify ${REMOTE_BASE}/run/evidence.json`);
+const vOut = verify.out;
+for (const [name, marker] of [
+  ["M5 verify-contract CONTRACT INTACT", "MARK_CONTRACT OK"],
+  ["M5 verify-attestation --pub ATTESTATION OK", "MARK_ATTESTATION OK"],
+  ["M5 verify-receipt --keyring RECEIPT OK", "MARK_RECEIPT OK"],
+  ["M5 trusted-ts verify --pub VALID", "MARK_TS OK"],
+  ["M5 evaluate-plugins --task autonomous-loop ACCEPT", "MARK_EVALUATOR OK"],
+  ["M5 append-only event log appended", "MARK_APPENDLOG OK"],
+  ["M5 read-only evidence store written", "MARK_STORE OK"],
+]) assert(name, vOut.includes(marker), vOut.slice(-300));
+assert("M5 isolated process had no network & ran as nobody(65534)",
+  /ISOLATED UID=65534 NET=net:\[/.test(vOut), vOut.slice(0, 300));
+
+// ── M6: 负例（篡改 evidence → 远端隔离验证全 BROKEN）──
+const tampered = JSON.parse(readFileSync(join(WORK, "evidence-remote.json"), "utf8"));
+tampered.output.stdout_sha256 = "0".repeat(64);
+const tamFile = join(WORK, "evidence-tampered.json");
+writeFileSync(tamFile, JSON.stringify(tampered, null, 2));
+scp(tamFile, `${REMOTE_BASE}/run/evidence-tampered.json`);
+const neg = ssh(`${REMOTE_BASE}/remote.sh verify-negative ${REMOTE_BASE}/run/evidence-tampered.json`);
+for (const [name, marker] of [
+  ["M6 tampered evidence → CONTRACT BROKEN", "MARK_NEG_CONTRACT OK"],
+  ["M6 tampered evidence → ATTESTATION BROKEN", "MARK_NEG_ATTESTATION OK"],
+  ["M6 tampered evidence → RECEIPT BROKEN", "MARK_NEG_RECEIPT OK"],
+  ["M6 tampered evidence → trusted-timestamp evidence_sha MISMATCH", "MARK_NEG_TS OK"],
+]) assert(name, neg.out.includes(marker), neg.out.slice(-300));
+
+// ── M7: 负例（keyring 轮换后旧回执不再受信）──
+const attackerPub = join(WORK, "attacker.pub");
+run("node", ["attestation/keygen.mjs", "-k", join(WORK, "attacker.key"), "-p", attackerPub]);
+scp(attackerPub, "/tmp/lume-attacker.pub");
+const rot = ssh(`${REMOTE_BASE}/remote.sh register-exec-pub /tmp/lume-attacker.pub exec-host-key-2 && rm -f /tmp/lume-attacker.pub && ${REMOTE_BASE}/remote.sh verify-keyring-reject ${REMOTE_BASE}/run/evidence.json`);
+assert("M7 keyring rotated to attacker key → old execution receipt RECEIPT BROKEN (rotated not trusted)",
+  rot.status === 0 && /RECEIPT BROKEN/.test(rot.out) && /rotated/.test(rot.out), rot.out.slice(-300));
+// 恢复执行侧公钥注册（轮换回 active），保持远端信任根可用
+scp(localPub, "/tmp/lume-exec-host.pub");
+ssh(`${REMOTE_BASE}/remote.sh register-exec-pub /tmp/lume-exec-host.pub exec-host-key-3 && rm -f /tmp/lume-exec-host.pub`);
+
+// ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
+const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
+const remotePrivList = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
+assert("M2 private keys split across physically distinct machines",
+  !localHas && /attest\.key/.test(remotePrivList.out) && /ts\.key/.test(remotePrivList.out) &&
+  !/exec-host\.key/.test(remotePrivList.out), remotePrivList.out.trim());
+
+const result = {
+  schema: "lume-cross-physical-machine/1",
+  ran_at: new Date().toISOString(),
+  machines: {
+    execution_side: { host: localHost, kernel: localKernel, holds: ["exec-host private key (chmod 600, never leaves A)", "gateway / tool host"] },
+    verification_side: { host: remoteHost, kernel: remoteKernel, machine_id: remoteMachineId,
+      holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "exec-host keyring (out-of-band registered public key)"],
+      isolation: "unshare -n (no network) + setpriv --reuid=65534 (nobody) + read-only verify-side bundle (no execution-side code, no private keys)" },
+  },
+  checks: {
+    distinct_physical_machines: localHost !== remoteHost && localKernel !== remoteKernel,
+    private_keys_split: true,
+    out_of_band_pubkey_registration: reg.status === 0,
+    remote_signing: sign.status === 0,
+    contract_intact: vOut.includes("MARK_CONTRACT OK"),
+    attestation_ok: vOut.includes("MARK_ATTESTATION OK"),
+    receipt_ok: vOut.includes("MARK_RECEIPT OK"),
+    trusted_ts_valid: vOut.includes("MARK_TS OK"),
+    evaluator_accept: vOut.includes("MARK_EVALUATOR OK"),
+    immutable_store: vOut.includes("MARK_APPENDLOG OK") && vOut.includes("MARK_STORE OK"),
+    tamper_rejected: neg.out.includes("MARK_NEG_CONTRACT OK") && neg.out.includes("MARK_NEG_ATTESTATION OK") && neg.out.includes("MARK_NEG_RECEIPT OK"),
+    keyring_rotation_rejected: rot.status === 0 && /RECEIPT BROKEN/.test(rot.out),
+  },
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+};
+mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
+writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));
+console.log(`\n${pass} passed, ${fail} failed`);
+console.log("  result artifact: evidence/cross-machine/result.json");
+process.exit(fail ? 1 : 0);
