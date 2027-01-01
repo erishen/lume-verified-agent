@@ -26,6 +26,10 @@
  *      root-manifest 携带 signer_cert 并绑定 CA；A 首次带外 pin 根 CA 证书（build/pinned-root-ca.crt），
  *      校验链（openssl verify + 有效期）→ 证书公钥验签清单 → 摘要；attest/ts 公钥由证书认证；
  *      负例：过期 / 攻击者 CA / 篡改清单 / B 轮换 CA → BROKEN
+ *   M10 CRL 吊销：CA 维护持久化数据库（index.txt / serial / crlnumber），签发 root-ca.crl
+ *      （CA 签名，纳入根清单摘要）；验证侧 `openssl verify -CRLfile -crl_check` 拒绝被吊销叶子证书；
+ *      负例：吊销 attest.crt → 证书验证 BROKEN（revoked）；攻击者签的 CRL → BROKEN；过期 CRL 与清单
+ *      摘要不符 → BROKEN；重新签发 attest.crt（新序列号）→ 重新 OK
  *
  * 用法: node scripts/test-cross-machine.mjs [--remote root@B_HOST]
  */
@@ -54,7 +58,9 @@ const run = (cmd, args, opts = {}) => {
 // 腾讯云 SSH 会输出扫码登录横幅（stderr）；过滤横幅，只保留命令 stdout/stderr 实质行
 const stripBanner = (s) => s.split("\n").filter(l =>
   !/QR code|WeChat|up\.yd\.qcloud\.com|^\*{10,}|^█+$/.test(l)).join("\n");
-const ssh = (cmd) => { const r = run("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", REMOTE, cmd]); return { ...r, out: stripBanner(r.out) }; };
+const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
+  "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
+const ssh = (cmd) => { const r = run("ssh", [...SSH_OPTS, REMOTE, cmd]); return { ...r, out: stripBanner(r.out) }; };
 const scp = (src, dst) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-r", src, `${REMOTE}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
 
 rmSync(WORK, { recursive: true, force: true });
@@ -234,9 +240,17 @@ if (!pinExisted) {
 const fetched = join(WORK, "root-fetch");
 mkdirSync(fetched, { recursive: true });
 for (const f of ["root-manifest.json", "attest.pub", "ts.pub", "exec-keys.json", "root.pub",
-  "root-ca.crt", "attest.crt", "ts.crt", "root-leaf.crt"]) {
+  "root-ca.crt", "attest.crt", "ts.crt", "root-leaf.crt", "root-ca.crl"]) {
   run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
 }
+const FETCH_FILES = ["root-manifest.json", "attest.pub", "ts.pub", "exec-keys.json", "root.pub",
+  "root-ca.crt", "attest.crt", "ts.crt", "root-leaf.crt", "root-ca.crl"];
+// rotate/restore 会重签 CRL 与清单 → 重新拉取已登记的文件到 fetched
+const refetch = () => {
+  for (const f of FETCH_FILES) {
+    run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
+  }
+};
 const mfPath = join(fetched, "root-manifest.json");
 const remotePrivBefore = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
 assert("M8 root keypair lives only on B (root.key in B private dir; A holds only the pinned root.pub)",
@@ -284,7 +298,7 @@ assert("M8 negative: B rotated root key → new manifest rejected by the old pin
   rotRoot.status === 0 && rotRoot.out.includes("MARK_ROOT_ROTATED: root-key-2") &&
   rvRotated.status !== 0 && /signature INVALID/.test(rvRotated.out), rvRotated.out.trim());
 ssh(`${REMOTE_BASE}/remote.sh restore-root-key`);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, mfPath]);
+refetch();
 const rvRestored = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-pub", PIN_FILE, "--dir", fetched]);
 assert("M8 root key restored → manifest verifies against the pinned root key again",
   rvRestored.status === 0 && /ROOT MANIFEST OK/.test(rvRestored.out), rvRestored.out.trim());
@@ -355,11 +369,69 @@ assert("M9 negative: B rotated root CA → new cert chain rejected by the old pi
   leafRotCa.status !== 0 && /CERT BROKEN/.test(leafRotCa.out),
   `${rvRotCa.out.trim()} | ${leafRotCa.out.trim()}`);
 ssh(`${REMOTE_BASE}/remote.sh restore-ca`);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, mfPath]);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
+refetch();
 const rvCaRestored = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--dir", fetched]);
 assert("M9 root CA restored → manifest + leaf certs verify against the pinned root CA again",
   rvCaRestored.status === 0 && /ROOT MANIFEST OK/.test(rvCaRestored.out), rvCaRestored.out.trim());
+
+// ── M10: CRL 吊销（CA 签吊销列表 + 验证侧 -crl_check）──
+const crlPath = join(fetched, "root-ca.crl");
+const crlText = readFileSync(crlPath, "utf8");
+const crlInfo = run("openssl", ["crl", "-in", crlPath, "-noout", "-text"]);
+assert("M10 CA-signed CRL present (root-ca.crl) and included in the root-manifest artifact digests",
+  crlText.includes("BEGIN X509 CRL") && crlInfo.status === 0 && /Signature Algorithm:\s*ED25519/i.test(crlInfo.out) &&
+  rvPki.status === 0 && rvPki.out.includes("artifacts=4"),
+  `${crlInfo.out.split("\n")[0]} | ${rvPki.out.trim()}`);
+
+const crlOk = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--crl", crlPath, "--pub", join(fetched, "attest.pub")]);
+assert("M10 leaf cert verifies with CRL check (CERT OK, CRL checked)",
+  crlOk.status === 0 && crlOk.out.includes("CERT OK") && crlOk.out.includes("CRL checked"), crlOk.out.trim());
+
+// M10 负例 1：吊销 attest.crt → 证书验证 BROKEN（revoked）；旧 CRL 与新清单摘要不符
+const revoked = ssh(`${REMOTE_BASE}/remote.sh revoke-attest`);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-ca.crl`, join(WORK, "root-ca-revoked.crl")]);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, join(WORK, "root-manifest-revoked.json")]);
+const crlRevoked = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--crl", join(WORK, "root-ca-revoked.crl"), "--pub", join(fetched, "attest.pub")]);
+const revokedDir = join(WORK, "root-fetch-revoked");
+mkdirSync(revokedDir, { recursive: true });
+for (const f of ["attest.pub", "ts.pub", "exec-keys.json", "root-manifest.json", "root-ca.crl", "attest.crt", "root-leaf.crt"]) {
+  copyFileSync(join(fetched, f), join(revokedDir, f));
+}
+copyFileSync(join(WORK, "root-ca-revoked.crl"), join(revokedDir, "root-ca.crl"));
+copyFileSync(join(WORK, "root-manifest-revoked.json"), join(revokedDir, "root-manifest.json"));
+const staleDir = join(WORK, "root-fetch-stale-crl");
+mkdirSync(staleDir, { recursive: true });
+for (const f of ["attest.pub", "ts.pub", "exec-keys.json", "root-manifest.json", "root-ca.crl", "attest.crt", "root-leaf.crt"]) {
+  copyFileSync(join(fetched, f), join(staleDir, f));
+}
+copyFileSync(join(WORK, "root-manifest-revoked.json"), join(staleDir, "root-manifest.json")); // 新清单 + 旧 CRL
+const staleCrl = run("node", ["trustroot/root-manifest.mjs", "verify", join(staleDir, "root-manifest.json"), "--root-ca", PIN_CA, "--dir", staleDir]);
+assert("M10 negative: revoked attest cert → CERT BROKEN (certificate revoked); stale CRL vs new manifest → artifact ca_crl mismatch",
+  revoked.status === 0 && revoked.out.includes("MARK_REVOKED") &&
+  crlRevoked.status !== 0 && /revoked/i.test(crlRevoked.out) &&
+  staleCrl.status !== 0 && /artifact ca_crl sha256\/bytes mismatch/.test(staleCrl.out),
+  `${crlRevoked.out.trim()} | ${staleCrl.out.trim()}`);
+
+// M10 负例 2：攻击者签的 CRL → 验证失败
+const attackerCrlDb = join(WORK, "attacker-ca-db");
+const attackerCrl = join(WORK, "attacker-ca.crl");
+run("node", ["trustroot/pki.mjs", "gen-crl", "--db", attackerCrlDb, "--ca-key", join(WORK, "attacker-ca.key"), "--ca-cert", attackerCa, "--crl", attackerCrl]);
+const crlAttacker = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--crl", attackerCrl]);
+assert("M10 negative: attacker-signed CRL rejected (CRL signature / issuer check fails)",
+  crlAttacker.status !== 0 && /CERT BROKEN/.test(crlAttacker.out), crlAttacker.out.trim());
+
+// M10 负例 3：吊销后根清单仍可用（signer 未吊销），但被吊销证书不能通过；重新签发 attest.crt → 重新 OK
+const reissued = ssh(`${REMOTE_BASE}/remote.sh reissue-attest`);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-ca.crl`, join(fetched, "root-ca.crl")]);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, mfPath]);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
+const crlReissued = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--crl", join(fetched, "root-ca.crl"), "--pub", join(fetched, "attest.pub")]);
+const rvReissued = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--dir", fetched]);
+assert("M10 attest cert reissued (new serial, not in CRL) → CERT OK (CRL checked) + root manifest PKI verify OK",
+  reissued.status === 0 && reissued.out.includes("MARK_REISSUED") &&
+  crlReissued.status === 0 && crlReissued.out.includes("CERT OK") && crlReissued.out.includes("CRL checked") &&
+  rvReissued.status === 0 && rvReissued.out.includes("ROOT MANIFEST OK"),
+  `${crlReissued.out.trim()} | ${rvReissued.out.trim()}`);
 
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
@@ -374,7 +446,7 @@ const result = {
   machines: {
     execution_side: { host: localHost, kernel: localKernel, holds: ["exec-host private key (chmod 600, never leaves A)", "gateway / tool host"] },
     verification_side: { host: remoteHost, kernel: remoteKernel, machine_id: remoteMachineId,
-      holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "root-manifest signing key (0700 root, never leaves B)", "root CA private key (0700 root, never leaves B)", "exec-host keyring (out-of-band registered public key)"],
+      holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "root-manifest signing key (0700 root, never leaves B)", "root CA private key + CA database (0700 root, never leaves B)", "exec-host keyring (out-of-band registered public key)"],
       isolation: "unshare -n (no network) + setpriv --reuid=65534 (nobody) + read-only verify-side bundle (no execution-side code, no private keys)" },
   },
   checks: {
@@ -399,8 +471,13 @@ const result = {
     pki_expired_rejected: rvExpired.status !== 0 && expiredLeaf.status !== 0,
     pki_attacker_ca_rejected: rvAttackerCa.status !== 0 && leafAttackerCa.status !== 0,
     pki_ca_rotation_rejected_by_pin: rotCa.status === 0 && rvRotCa.status !== 0 && leafRotCa.status !== 0,
+    crl_present_and_signed: crlOk.status === 0 && crlOk.out.includes("CRL checked"),
+    crl_revoked_rejected: revoked.status === 0 && crlRevoked.status !== 0 && /revoked/i.test(crlRevoked.out),
+    crl_stale_mismatch_rejected: staleCrl.status !== 0 && /ca_crl sha256\/bytes mismatch/.test(staleCrl.out),
+    crl_attacker_rejected: crlAttacker.status !== 0,
+    crl_reissued_ok: reissued.status === 0 && crlReissued.status === 0 && rvReissued.status === 0,
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). There is no online OCSP responder and no third-party CA. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));

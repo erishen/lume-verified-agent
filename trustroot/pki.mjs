@@ -1,21 +1,26 @@
 #!/usr/bin/env node
 /**
- * pki.mjs — 跨物理机信任根的 X.509 PKI：根 CA + 叶子证书（attest / ts / root-manifest 签名密钥）。
+ * pki.mjs — 跨物理机信任根的 X.509 PKI：根 CA + 叶子证书（attest / ts / root-manifest 签名密钥）+ CRL 吊销。
  *
  * 此前（M8）根公钥是「带外 pin 的裸公钥」（TOFU）。本脚本把它升级为证书链：
  *   - B 上生成自签**根 CA**（ca.key 0700 root，只在 B；ca.crt 公开，0444）；
  *   - 用 CA 给 attest.key / ts.key / root.key 签**叶子证书**（CA:FALSE, digitalSignature,
- *     codeSigning, 有效期）；
+ *     codeSigning, 有效期；notBefore 回拨 10 分钟容忍两机时钟偏差）；
+ *   - CA 维护持久化数据库（`--db <ca-db>`：index.txt / serial / crlnumber / openssl.cnf），
+ *     支持 `revoke` 吊销叶子证书并 `gen-crl` 签发 CRL（root-ca.crl，CA 签名）；
  *   - root-manifest.json 由 root.key 签，并携带 signer_cert（root-leaf.crt）与
  *     ca_cert_sha256（绑定到本 CA）；
  *   - A 在**首次带外登记**时 pin 根 CA 证书（build/pinned-root-ca.crt，0444，跨轮持久化），
- *     之后校验：signer_cert 链到 pin 的 CA（openssl verify，含有效期）→ 证书公钥验签清单 →
- *     核对清单摘要；attest/ts 公钥由各自叶子证书认证（证书公钥 == .pub 文件公钥）。
+ *     之后校验：signer_cert 链到 pin 的 CA（openssl verify，含有效期 + 可选 CRL）→
+ *     证书公钥验签清单 → 核对清单摘要；attest/ts 公钥由各自叶子证书认证。
  *
  * 用法:
- *   node trustroot/pki.mjs init-ca --key <ca.key> --cert <ca.crt> [--cn lume-root-ca] [--days 3650]
- *   node trustroot/pki.mjs issue --ca-key <ca.key> --ca-cert <ca.crt> --key <leaf.key> --pub <leaf.pub> --name <name> --cert <leaf.crt> [--days 730]
- *   node trustroot/pki.mjs verify <cert.pem> --ca <ca.crt> [--pub <pub.pem>] [--at <epoch>]
+ *   node trustroot/pki.mjs init-ca --key <ca.key> --cert <ca.crt> [--db <ca-db>] [--cn lume-root-ca] [--days 3650]
+ *   node trustroot/pki.mjs init-db --db <ca-db> --ca-cert <ca.crt> --ca-key <ca.key>
+ *   node trustroot/pki.mjs issue --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> --key <leaf.key> --pub <leaf.pub> --name <name> --cert <leaf.crt> [--days 730]
+ *   node trustroot/pki.mjs revoke <cert.pem> --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> [--reason keyCompromise]
+ *   node trustroot/pki.mjs gen-crl --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> --crl <crl.pem>
+ *   node trustroot/pki.mjs verify <cert.pem> --ca <ca.crt> [--crl <crl.pem>] [--pub <pub.pem>] [--at <epoch>]
  *   exit 0 = CERT OK；2 = CERT BROKEN
  */
 import { createHash, X509Certificate, createPublicKey } from "node:crypto";
@@ -56,8 +61,11 @@ export function pubSpkiSha256(pubPem) {
   return sha256(createPublicKey(pubPem).export({ type: "spki", format: "der" }));
 }
 
-/** 用 openssl verify 校验证书链 + 有效期（可指定 --at 时刻做过期测试）。 */
-export function chainVerify(certPem, caCertPem, atEpoch = null) {
+/**
+ * 用 openssl verify 校验证书链 + 有效期（可指定 --at 时刻做过期测试）。
+ * 传入 [crlPem] 时同时做 CRL 吊销检查（`-CRLfile -crl_check`）。
+ */
+export function chainVerify(certPem, caCertPem, atEpoch = null, crlPem = null) {
   const dir = mkdtempSync(join(tmpdir(), "lume-pki-"));
   try {
     const certFile = join(dir, "leaf.pem");
@@ -65,20 +73,69 @@ export function chainVerify(certPem, caCertPem, atEpoch = null) {
     writeFileSync(certFile, certPem);
     writeFileSync(caFile, caCertPem);
     const args = ["verify", "-CAfile", caFile, "-partial_chain"];
+    if (crlPem) {
+      const crlFile = join(dir, "crl.pem");
+      writeFileSync(crlFile, crlPem);
+      args.push("-CRLfile", crlFile, "-crl_check");
+    }
     if (atEpoch !== null) args.push("-attime", String(atEpoch));
     args.push(certFile);
     try {
       const out = ossl(args);
       return { ok: true, detail: out.trim().split("\n").pop() };
     } catch (e) {
-      return { ok: false, detail: ((e.stderr || e.stdout || "") + "").trim().split("\n")[0] || "openssl verify failed" };
+      const lines = ((e.stderr || e.stdout || "") + "").trim().split("\n");
+      // 错误行形如 "error 23 at 0 depth lookup: certificate revoked"
+      const errLine = lines.find((l) => /error \d+/.test(l)) || lines[0] || "openssl verify failed";
+      return { ok: false, detail: errLine.trim() };
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-function caConfig(dir, caCert, caKey, extSection) {
+/** 写/确保持久化 CA 数据库（index.txt / serial / crlnumber / newcerts / openssl.cnf） */
+function ensureDb(dbDir, caCert, caKey) {
+  mkdirSync(join(dbDir, "newcerts"), { recursive: true });
+  for (const [f, v] of [["index.txt", ""], ["serial", "1000\n"], ["crlnumber", "1000\n"]]) {
+    const p = join(dbDir, f);
+    if (!existsSync(p)) writeFileSync(p, v);
+  }
+  const cnf = join(dbDir, "openssl.cnf");
+  const lines = [
+    "[ ca ]",
+    "default_ca = CA_default",
+    "[ CA_default ]",
+    `database = ${join(dbDir, "index.txt")}`,
+    `new_certs_dir = ${join(dbDir, "newcerts")}`,
+    `serial = ${join(dbDir, "serial")}`,
+    `crlnumber = ${join(dbDir, "crlnumber")}`,
+    caCert ? `certificate = ${caCert}` : "",
+    caKey ? `private_key = ${caKey}` : "",
+    "default_md = default",
+    "policy = policy_any",
+    "unique_subject = no",
+    "default_crl_days = 3650",
+    "crl_extensions = crl_ext",
+    "x509_extensions = leaf_ext",
+    "[ policy_any ]",
+    "commonName = supplied",
+    "organizationName = optional",
+    "[ crl_ext ]",
+    "authorityKeyIdentifier=keyid:always",
+    "[ leaf_ext ]",
+    "basicConstraints=critical,CA:FALSE",
+    "keyUsage=critical,digitalSignature",
+    "extendedKeyUsage=codeSigning",
+    "subjectKeyIdentifier=hash",
+    "authorityKeyIdentifier=keyid,issuer",
+  ];
+  writeFileSync(cnf, lines.filter(Boolean).join("\n") + "\n");
+  return cnf;
+}
+
+/** 自签根 CA 的临时配置（尚无证书文件，openssl ca -selfsign 用） */
+function selfsignConfig(dir, caKey) {
   mkdirSync(join(dir, "newcerts"), { recursive: true });
   writeFileSync(join(dir, "index.txt"), "");
   writeFileSync(join(dir, "serial"), "1000\n");
@@ -91,17 +148,18 @@ function caConfig(dir, caCert, caKey, extSection) {
     "database = $dir/index.txt",
     "new_certs_dir = $dir/newcerts",
     "serial = $dir/serial",
-    caCert ? `certificate = ${caCert}` : "",
-    caKey ? `private_key = ${caKey}` : "",
+    `private_key = ${caKey}`,
     "default_md = default",
     "policy = policy_any",
     "unique_subject = no",
-    "x509_extensions = leaf_ext",
     "[ policy_any ]",
     "commonName = supplied",
     "organizationName = optional",
-    extSection,
-  ].filter(Boolean).join("\n") + "\n");
+    "[ ca_ext ]",
+    "basicConstraints=critical,CA:TRUE,pathlen:0",
+    "keyUsage=critical,keyCertSign,cRLSign",
+    "subjectKeyIdentifier=hash",
+  ].join("\n") + "\n");
   return cnf;
 }
 
@@ -109,7 +167,8 @@ if (isMain && cmd === "init-ca") {
   const key = arg("--key"), cert = arg("--cert");
   const cn = arg("--cn", "lume-root-ca");
   const days = Number(arg("--days", "3650"));
-  if (!key || !cert) { console.error("usage: pki.mjs init-ca --key <ca.key> --cert <ca.crt>"); process.exit(2); }
+  const dbDir = arg("--db", "");
+  if (!key || !cert) { console.error("usage: pki.mjs init-ca --key <ca.key> --cert <ca.crt> [--db <ca-db>]"); process.exit(2); }
   mkdirSync(dirname(key), { recursive: true });
   mkdirSync(dirname(cert), { recursive: true });
   ossl(["genpkey", "-algorithm", "ED25519", "-out", key]);
@@ -118,7 +177,7 @@ if (isMain && cmd === "init-ca") {
   try {
     const csr = join(dir, "ca.csr");
     ossl(["req", "-new", "-key", key, "-out", csr, "-subj", `/CN=${cn}/O=lume`]);
-    const cnf = caConfig(dir, null, null, `[ ca_ext ]\nbasicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n`);
+    const cnf = selfsignConfig(dir, key);
     const now = Math.floor(Date.now() / 1000);
     ossl(["ca", "-batch", "-notext", "-selfsign", "-keyfile", key, "-in", csr, "-out", cert,
       "-config", cnf, "-extensions", "ca_ext",
@@ -127,7 +186,16 @@ if (isMain && cmd === "init-ca") {
     rmSync(dir, { recursive: true, force: true });
   }
   chmodSync(key, 0o600);
-  console.log(`root CA created: ${cert} (days=${days}) — private key ${key} (chmod 600, trust-root host only)`);
+  if (dbDir) ensureDb(dbDir, cert, key);
+  console.log(`root CA created: ${cert} (days=${days})${dbDir ? ` db=${dbDir}` : ""} — private key ${key} (chmod 600, trust-root host only)`);
+  process.exit(0);
+}
+
+if (isMain && cmd === "init-db") {
+  const dbDir = arg("--db", ""), caCert = arg("--ca-cert", ""), caKey = arg("--ca-key", "");
+  if (!dbDir || !caCert || !caKey) { console.error("usage: pki.mjs init-db --db <ca-db> --ca-cert <ca.crt> --ca-key <ca.key>"); process.exit(2); }
+  ensureDb(dbDir, caCert, caKey);
+  console.log(`CA database ready: ${dbDir}`);
   process.exit(0);
 }
 
@@ -135,24 +203,16 @@ if (isMain && cmd === "issue") {
   const caKey = arg("--ca-key"), caCert = arg("--ca-cert");
   const leafKey = arg("--key"), leafPub = arg("--pub"), name = arg("--name", "leaf");
   const leafCert = arg("--cert"), days = Number(arg("--days", "730"));
-  if (!caKey || !caCert || !leafKey || !leafPub || !leafCert) {
-    console.error("usage: pki.mjs issue --ca-key <ca.key> --ca-cert <ca.crt> --key <leaf.key> --pub <leaf.pub> --name <name> --cert <leaf.crt>");
+  const dbDir = arg("--db", "");
+  if (!caKey || !caCert || !leafKey || !leafPub || !leafCert || !dbDir) {
+    console.error("usage: pki.mjs issue --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> --key <leaf.key> --pub <leaf.pub> --name <name> --cert <leaf.crt>");
     process.exit(2);
   }
+  const cnf = ensureDb(dbDir, caCert, caKey);
   const dir = mkdtempSync(join(tmpdir(), "lume-pki-"));
   try {
     const csr = join(dir, "leaf.csr");
     ossl(["req", "-new", "-key", leafKey, "-out", csr, "-subj", `/CN=${name}/O=lume`]);
-    const cnf = caConfig(dir, caCert, caKey, [
-      "[ leaf_ext ]",
-      "basicConstraints=critical,CA:FALSE",
-      "keyUsage=critical,digitalSignature",
-      "extendedKeyUsage=codeSigning",
-      "subjectKeyIdentifier=hash",
-      "authorityKeyIdentifier=keyid,issuer",
-      `subjectAltName=DNS:${name}.lume.local`,
-      "",
-    ].join("\n"));
     const now = Math.floor(Date.now() / 1000);
     // notBefore 回拨 10 分钟：两台机器存在时钟偏差时，刚签发的证书不会在对方侧「not yet valid」
     ossl(["ca", "-batch", "-notext", "-in", csr, "-out", leafCert,
@@ -172,20 +232,54 @@ if (isMain && cmd === "issue") {
   process.exit(0);
 }
 
+if (isMain && cmd === "revoke") {
+  const cert = argv[1];
+  const caKey = arg("--ca-key"), caCert = arg("--ca-cert");
+  const dbDir = arg("--db", "");
+  const reason = arg("--reason", "keyCompromise");
+  if (!cert || !caKey || !caCert || !dbDir) {
+    console.error("usage: pki.mjs revoke <cert.pem> --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> [--reason keyCompromise]");
+    process.exit(2);
+  }
+  const cnf = ensureDb(dbDir, caCert, caKey);
+  ossl(["ca", "-batch", "-config", cnf, "-revoke", cert, "-crl_reason", reason]);
+  const x = new X509Certificate(readFileSync(cert, "utf8"));
+  console.log(`cert revoked: ${cert} (serial=${x.serialNumber}, reason=${reason})`);
+  process.exit(0);
+}
+
+if (isMain && cmd === "gen-crl") {
+  const caKey = arg("--ca-key"), caCert = arg("--ca-cert"), crl = arg("--crl");
+  const dbDir = arg("--db", "");
+  if (!crl || !caKey || !caCert || !dbDir) {
+    console.error("usage: pki.mjs gen-crl --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> --crl <crl.pem>");
+    process.exit(2);
+  }
+  const cnf = ensureDb(dbDir, caCert, caKey);
+  // lastUpdate 回拨 10 分钟（与证书 notBefore 同理：容忍两机时钟偏差，避免对方侧 "CRL is not yet valid"）
+  const now = Math.floor(Date.now() / 1000);
+  ossl(["ca", "-batch", "-config", cnf, "-gencrl",
+    "-crl_lastupdate", fmtDate(now - 600), "-crl_nextupdate", fmtDate(now + 365 * 86400), "-out", crl]);
+  console.log(`CRL generated: ${crl} (CA-signed, from ${dbDir}/index.txt)`);
+  process.exit(0);
+}
+
 if (isMain && cmd === "verify") {
   const certFile = argv[1];
   const caFile = arg("--ca");
+  const crlFile = arg("--crl", "");
   const pubFile = arg("--pub", "");
   const at = arg("--at", "");
   if (!certFile || !caFile) {
-    console.error("usage: pki.mjs verify <cert.pem> --ca <ca.crt> [--pub <pub.pem>] [--at <epoch>]");
+    console.error("usage: pki.mjs verify <cert.pem> --ca <ca.crt> [--crl <crl.pem>] [--pub <pub.pem>] [--at <epoch>]");
     process.exit(2);
   }
   let cert;
   try { cert = readFileSync(certFile, "utf8"); } catch { console.log("CERT BROKEN (cert unreadable)"); process.exit(2); }
-  const chain = chainVerify(cert, readFileSync(caFile, "utf8"), at ? Number(at) : null);
+  const crlPem = crlFile ? readFileSync(crlFile, "utf8") : null;
+  const chain = chainVerify(cert, readFileSync(caFile, "utf8"), at ? Number(at) : null, crlPem);
   if (!chain.ok) {
-    console.log(`CERT BROKEN (chain/validity: ${chain.detail})`);
+    console.log(`CERT BROKEN (chain/validity/revocation: ${chain.detail})`);
     process.exit(2);
   }
   if (pubFile) {
@@ -197,11 +291,11 @@ if (isMain && cmd === "verify") {
     }
   }
   const x = new X509Certificate(cert);
-  console.log(`CERT OK — subject=${x.subject.replace(/\n/g, ",")} serial=${x.serialNumber} valid_to=${x.validTo} (chains to pinned CA${pubFile ? ", pubkey match" : ""})`);
+  console.log(`CERT OK — subject=${x.subject.replace(/\n/g, ",")} serial=${x.serialNumber} valid_to=${x.validTo} (chains to pinned CA${crlPem ? ", CRL checked" : ""}${pubFile ? ", pubkey match" : ""})`);
   process.exit(0);
 }
 
 if (isMain) {
-  console.error("usage: node trustroot/pki.mjs init-ca|issue|verify ...");
+  console.error("usage: node trustroot/pki.mjs init-ca|issue|revoke|gen-crl|verify ...");
   process.exit(2);
 }

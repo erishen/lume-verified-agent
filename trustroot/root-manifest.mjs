@@ -9,13 +9,15 @@
  *   root-manifest.json = { schema, root_key_id, epoch, generated_at,
  *                          artifacts: { attest_pub, ts_pub, exec_keyring: {path, sha256, bytes} },
  *                          pki: { signer_cert, ca_cert_sha256 },   // PKI 模式（--signer-cert/--ca-cert）
+ *                          artifacts 可含 ca_crl（root-ca.crl，CA 签的吊销列表）
  *                          signature: ed25519(canon(manifest 去 signature)) }
  *
  * 两种校验模式：
  *   --root-pub <root.pub>  裸根公钥 pin（M8，TOFU）
  *   --root-ca  <ca.crt>    **PKI 模式（M9）**：signer_cert 链到 pin 的根 CA（含有效期，
  *                          可 `--at <epoch>` 做过期测试）→ 证书公钥验签清单 → 核对摘要；
- *                          清单的 ca_cert_sha256 必须绑定到该 CA（换 CA 即失效）
+ *                          清单的 ca_cert_sha256 必须绑定到该 CA（换 CA 即失效）；
+ *                          `--crl <crl.pem>` 或 `--dir` 下存在 root-ca.crl 时同时做 CRL 吊销检查（M10）
  *
  * 执行侧/消费方在**首次带外登记**时 pin 住 B 的 root.pub（`--root-pub`），之后每次校验清单
  * 都必须用 pin 的根公钥验签，并核对清单摘要与拿到的文件一致——B 的信任根密钥轮换或
@@ -25,7 +27,7 @@
  *   node trustroot/root-manifest.mjs keygen -k <root.key> -p <root.pub>
  *   node trustroot/root-manifest.mjs create --dir <public-dir> --key <root.key> [--key-id root-key-1] [--epoch N] [--signer-cert <root-leaf.crt> --ca-cert <ca.crt>] [-o root-manifest.json]
  *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-pub <root.pub> [--dir <public-dir>]
- *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-ca <ca.crt> [--at <epoch>] [--dir <public-dir>]
+ *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-ca <ca.crt> [--at <epoch>] [--crl <crl.pem>] [--dir <public-dir>]
  *   exit 0 = ROOT MANIFEST OK；2 = BROKEN / 参数错误
  */
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, X509Certificate } from "node:crypto";
@@ -85,12 +87,15 @@ const ARTIFACTS = [
   ["attest_pub", "attest.pub"],
   ["ts_pub", "ts.pub"],
   ["exec_keyring", "exec-keys.json"],
+  ["ca_crl", "root-ca.crl"], // 可选：CA 签的吊销列表（存在才纳入清单）
 ];
 
 function artifactEntries(dir) {
   const out = {};
   for (const [name, file] of ARTIFACTS) {
-    const bytes = readFileSync(join(dir, file));
+    const f = join(dir, file);
+    if (!existsSync(f)) continue;
+    const bytes = readFileSync(f);
     out[name] = { path: file, sha256: sha256Hex(bytes), bytes: bytes.length };
   }
   return out;
@@ -141,6 +146,7 @@ if (cmd === "verify") {
   const mf = argv[1];
   const pubFile = arg("--root-pub", "");
   const caFile = arg("--root-ca", "");
+  const crlArg = arg("--crl", "");
   const dir = arg("--dir", "");
   const atArg = arg("--at", "");
   if (!mf || (!pubFile && !caFile)) {
@@ -164,9 +170,16 @@ if (cmd === "verify") {
     if (manifest.pki.ca_cert_sha256 !== certDerSha256(caPem)) {
       console.log("ROOT MANIFEST BROKEN (manifest CA binding does not match the pinned root CA)"); process.exit(2);
     }
-    const chain = chainVerify(signer, caPem, atArg ? Number(atArg) : null);
+    // CRL 吊销检查：显式 --crl，或 --dir 下的 root-ca.crl（同时要求其摘要在清单里）
+    let crlPem = null;
+    if (crlArg) {
+      crlPem = readFileSync(crlArg, "utf8");
+    } else if (dir && existsSync(join(dir, "root-ca.crl")) && manifest.artifacts?.ca_crl) {
+      crlPem = readFileSync(join(dir, "root-ca.crl"), "utf8");
+    }
+    const chain = chainVerify(signer, caPem, atArg ? Number(atArg) : null, crlPem);
     if (!chain.ok) {
-      console.log(`ROOT MANIFEST BROKEN (signer cert chain/validity: ${chain.detail})`); process.exit(2);
+      console.log(`ROOT MANIFEST BROKEN (signer cert chain/validity/revocation: ${chain.detail})`); process.exit(2);
     }
     if (!verifyManifestWithCert(manifest, manifest.signature, signer)) {
       console.log("ROOT MANIFEST BROKEN (signature INVALID against signer certificate public key)"); process.exit(2);
@@ -180,6 +193,7 @@ if (cmd === "verify") {
   if (dir) {
     for (const [name, file] of ARTIFACTS) {
       const e = manifest.artifacts?.[name];
+      if (name === "ca_crl" && !e) continue; // CRL 可选：清单未列即不强制
       const f = join(dir, e?.path || file);
       if (!e || !existsSync(f)) {
         console.log(`ROOT MANIFEST BROKEN (artifact ${name} missing or unlisted)`); process.exit(2);

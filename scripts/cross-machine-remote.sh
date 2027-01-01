@@ -22,12 +22,19 @@ make_manifest() {
     --signer-cert "$PUB/root-leaf.crt" --ca-cert "$PUB/root-ca.crt" >/dev/null
   chmod 444 "$PUB/root-manifest.json"
 }
+# CA 数据库（index.txt / serial / crlnumber）与 CRL（root-ca.crl，CA 签）
+CA_DB=$PRIV/ca-db
+gen_crl() {
+  node "$BUNDLE/trustroot/pki.mjs" gen-crl --db "$CA_DB" --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --crl "$PUB/root-ca.crl" >/dev/null
+  chmod 444 "$PUB/root-ca.crl"
+}
 # 用根 CA 给 attest.key / ts.key / root.key 签叶子证书（证书公钥 == 对应 .pub）
 issue_certs() {
-  node "$BUNDLE/trustroot/pki.mjs" issue --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/attest.key" --pub "$PUB/attest.pub" --name attest --cert "$PUB/attest.crt" >/dev/null
-  node "$BUNDLE/trustroot/pki.mjs" issue --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/ts.key" --pub "$PUB/ts.pub" --name ts --cert "$PUB/ts.crt" >/dev/null
-  node "$BUNDLE/trustroot/pki.mjs" issue --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/root.key" --pub "$PUB/root.pub" --name root-leaf --cert "$PUB/root-leaf.crt" >/dev/null
+  node "$BUNDLE/trustroot/pki.mjs" issue --db "$CA_DB" --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/attest.key" --pub "$PUB/attest.pub" --name attest --cert "$PUB/attest.crt" >/dev/null
+  node "$BUNDLE/trustroot/pki.mjs" issue --db "$CA_DB" --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/ts.key" --pub "$PUB/ts.pub" --name ts --cert "$PUB/ts.crt" >/dev/null
+  node "$BUNDLE/trustroot/pki.mjs" issue --db "$CA_DB" --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/root.key" --pub "$PUB/root.pub" --name root-leaf --cert "$PUB/root-leaf.crt" >/dev/null
   chmod 444 "$PUB/attest.crt" "$PUB/ts.crt" "$PUB/root-leaf.crt"
+  gen_crl
 }
 
 case "$CMD" in
@@ -49,10 +56,12 @@ case "$CMD" in
     rm -f "$RUN/evidence.json" "$RUN/evidence-tampered.json" "$RUN/evaluated.json" "$LOG"
     rm -rf "$STORE"/*
     # 根 CA（ca.key 0700 root，只在 B）：签叶子证书；root-manifest 的 signer_cert 链到它
-    [ -f "$PRIV/ca.key" ] || node "$BUNDLE/trustroot/pki.mjs" init-ca --key "$PRIV/ca.key" --cert "$PUB/root-ca.crt" --days 3650 >/dev/null
+    [ -f "$PRIV/ca.key" ] || node "$BUNDLE/trustroot/pki.mjs" init-ca --key "$PRIV/ca.key" --cert "$PUB/root-ca.crt" --db "$CA_DB" --days 3650 >/dev/null
     chmod 600 "$PRIV/ca.key"; chmod 444 "$PUB/root-ca.crt"
+    [ -f "$CA_DB/openssl.cnf" ] || node "$BUNDLE/trustroot/pki.mjs" init-db --db "$CA_DB" --ca-cert "$PUB/root-ca.crt" --ca-key "$PRIV/ca.key" >/dev/null
     [ -f "$PUB/root-leaf.crt" ] || issue_certs
-    # 根清单：对 attest.pub / ts.pub / exec-keys.json 的 sha256 清单做根签名（携带 signer_cert）
+    [ -f "$PUB/root-ca.crl" ] || gen_crl
+    # 根清单：对 attest.pub / ts.pub / exec-keys.json / root-ca.crl 的 sha256 清单做根签名（携带 signer_cert）
     make_manifest
     echo "MARK_INIT: $(hostname) $(cat /etc/machine-id)"
     ;;
@@ -64,10 +73,29 @@ case "$CMD" in
   root-ca)
     cat "$PUB/root-ca.crt"
     ;;
+  root-crl)
+    cat "$PUB/root-ca.crl"
+    ;;
+  revoke-attest)
+    # 吊销 attest 叶子证书（CA 数据库记录 + 重签 CRL + 刷新根清单）
+    node "$BUNDLE/trustroot/pki.mjs" revoke "$PUB/attest.crt" --db "$CA_DB" --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" >/dev/null
+    gen_crl
+    make_manifest
+    echo "MARK_REVOKED: attest.crt"
+    ;;
+  reissue-attest)
+    # 重新签发 attest 叶子证书（新序列号，不在 CRL 中）+ 重签 CRL + 刷新根清单
+    node "$BUNDLE/trustroot/pki.mjs" issue --db "$CA_DB" --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/attest.key" --pub "$PUB/attest.pub" --name attest --cert "$PUB/attest.crt" >/dev/null
+    chmod 444 "$PUB/attest.crt"
+    gen_crl
+    make_manifest
+    echo "MARK_REISSUED: attest.crt"
+    ;;
   rotate-ca)
     # 负例：轮换根 CA（旧 CA 备份为 ca.key.bak / ca.crt.bak，重新签发全部叶子证书）
     cp -p "$PRIV/ca.key" "$PRIV/ca.key.bak"; cp -p "$PUB/root-ca.crt" "$PUB/ca.crt.bak"
-    node "$BUNDLE/trustroot/pki.mjs" init-ca --key "$PRIV/ca.key" --cert "$PUB/root-ca.crt" --cn lume-root-ca-2 --days 3650 >/dev/null
+    rm -rf "$CA_DB.bak"; mv "$CA_DB" "$CA_DB.bak" 2>/dev/null || true
+    node "$BUNDLE/trustroot/pki.mjs" init-ca --key "$PRIV/ca.key" --cert "$PUB/root-ca.crt" --db "$CA_DB" --cn lume-root-ca-2 --days 3650 >/dev/null
     chmod 600 "$PRIV/ca.key"; chmod 444 "$PUB/root-ca.crt"
     issue_certs
     make_manifest
@@ -75,8 +103,9 @@ case "$CMD" in
     ;;
   restore-ca)
     mv -f "$PRIV/ca.key.bak" "$PRIV/ca.key"; mv -f "$PUB/ca.crt.bak" "$PUB/root-ca.crt"
+    rm -rf "$CA_DB"; mv "$CA_DB.bak" "$CA_DB"
     chmod 600 "$PRIV/ca.key"; chmod 444 "$PUB/root-ca.crt"
-    issue_certs
+    issue_certs   # 用恢复后的 CA 数据库重签叶子证书（新序列号）+ 重签 CRL
     make_manifest
     echo "MARK_CA_RESTORED: lume-root-ca"
     ;;
@@ -192,7 +221,7 @@ case "$CMD" in
     make_manifest
     ;;
   *)
-    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys|refresh-manifest|root-pub|root-ca|root-manifest|rotate-root-key|restore-root-key|rotate-ca|restore-ca" >&2
+    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys|refresh-manifest|root-pub|root-ca|root-crl|root-manifest|revoke-attest|reissue-attest|rotate-root-key|restore-root-key|rotate-ca|restore-ca" >&2
     exit 2
     ;;
 esac
