@@ -683,6 +683,10 @@ attack log inside Evidence**:
   （`external-agent.mjs --client-log`）独立记录 `tools/call`，验证侧 `attestation/verify-client-log.mjs`
   交叉核对 client-event / gateway-observation 的 seq/name/input_sha256/decision（4 个负例 + DENY 路径一致）；
   打破同源自指。见 `docs/trust-domain.md` §8。
+- **官方 MCP SDK 路径（2027-01-01）**：`make demo-mcp-sdk`——`@modelcontextprotocol/sdk` 的
+  Client/Server + StdioClientTransport/StdioServerTransport 承担协议层，复用同一参考策略/证据运行时；
+  11/11 断言（含 CONTRACT INTACT、provenance + 回执、Evaluator ACCEPT、客户端日志交叉校验、spoof/deny 负例）。
+  见 `docs/mcp-sdk.md`。诚实口径：非生产级 MCP server（无 OAuth/resources/prompts）。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

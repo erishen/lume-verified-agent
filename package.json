@@ -1,0 +1,10 @@
+{
+  "name": "lume-verified-agent",
+  "version": "1.1.1",
+  "private": true,
+  "type": "module",
+  "description": "Verified Agent reference architecture — MCP SDK-based gateway path",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3"
+  }
+}

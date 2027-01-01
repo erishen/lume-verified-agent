@@ -57,7 +57,7 @@
 
 **现状（已核实的边界）**
 - `gateway/mcp-tool-gateway.mjs` + `gateway/external-agent.mjs` **已实现且可跑**（4 工具、MC-1 INTACT、`--deny` 拦截无副作用），网关复用主链 `policy-engine.sh`。
-- 但：外部 Agent 驱动是**模拟**（`--stack claude-code-like` 占位），**尚未接入真实 Claude Code / Codex 进程**；传输仅 stdio 参考协议，非完整 MCP SDK。
+- 但：原始外部 Agent 驱动是**模拟**（`--stack claude-code-like` 占位）；**官方 MCP SDK 路径已补**（`make demo-mcp-sdk`，11/11，`docs/mcp-sdk.md`），仍非生产级 MCP server（无 OAuth/resources/prompts）；真实 Claude Code / Codex 进程接入仍属后续（已接入真实 OpenCode，见下文）。
 - 边界 1：`scope`/`permission`/`agent_id` 目前可被客户端自述——真实接入必须来自服务端工具注册表 + 握手短期凭证/CA。
 - 边界 2：Evidence 目前由 **Agent 侧**组装——真实接入必须由**网关侧独立 collector** 从会话 JSONL + 策略判定生成。
 - 边界 3：Policy / Evaluator / 执行宿主仍同进程域——真实接入应逐步分离（见备注信任域）。
@@ -74,7 +74,7 @@
 - **真实调用**：OpenCode 会话（真实 Agent，非模拟脚本）通过 MCP stdio 自主调用 `read_data`（返回数据+sha256）→ `generate_program`（program_sha256）→ `machine_verify`（verdict=pass）→ `execute`（exit 0, n=5 sum=180）——4 工具全成功，服务端授权（policy-checked）。
 - **Evidence 落地**：会话 JSONL（4 条 authorized=True, stack=opencode）→ 网关侧 collector 独立组装 `evidence/mcp-opencode.json` → `verify-contract.py` **CONTRACT INTACT**（含 `mcp.stack=opencode` 外部 Agent、`tool_calls.digest`、`mcp.decisions`、`mcp.authority`）。
 - **修复（真实接入健壮性）**：gateway 的 `process.on("SIGTERM/SIGINT")` 原注册在 `for await (stdin)` **之后**——`for await` 阻塞等待 stdin，循环后的注册代码到 EOF 才执行 = **信号处理永不生效**（MCP 长连接被外部终止时丢证据）。已把 writeEvidence + 信号注册移到循环**前**：SIGTERM/SIGINT/stdin-EOF 三路径都落 evidence（独立测试：SIGTERM → evidence written，tool_calls=1 落盘；`make demo-mcp`/`--deny`/`--spoof` 回归全绿）。
-- **遗留（已解决 2027-01-01）**：新代码已生效——真实自主任务闭环（2027-01-01）用新 gateway（`opencode.json` 新会话 spawn，含信号处理 + `generate_program` 客户端程序 + `machine_verify` 非负语义 + `execute` 通用执行）。传输仍为 stdio 参考协议（非完整 MCP SDK），MCP 长连接下 evidence 在会话终止时落地（已修）。
+- **遗留（已解决 2027-01-01）**：新代码已生效——真实自主任务闭环（2027-01-01）用新 gateway（`opencode.json` 新会话 spawn，含信号处理 + `generate_program` 客户端程序 + `machine_verify` 非负语义 + `execute` 通用执行）。**官方 MCP SDK 路径已补（`make demo-mcp-sdk`，11/11，`docs/mcp-sdk.md`）**：`@modelcontextprotocol/sdk` 承担协议层，复用同一参考策略/证据运行时；诚实口径：非生产级 MCP server（无 OAuth/resources/prompts）。
 
 **真实自主任务闭环成果（2027-01-01）**
 - **完整闭环**：OpenCode 自主规划 → `read_data` → `generate_program`（第一版含负值）→ `machine_verify` **REJECT**（`data contains 1 negative value(s): [-5] — filter anomalies`）→ 据反馈**自行修复** → `generate_program`（过滤负值）→ `machine_verify` **PASS** → `execute` → `mean = 27.5`。
