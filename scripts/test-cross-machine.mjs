@@ -81,6 +81,9 @@ const WITNESS = `${WITNESS_USER}@${WITNESS_HOST}`;
 const WBASE = `/home/${WITNESS_USER}/lume-witness`;
 const WITNESS_KEY = join(HERE, "build", "witness-ssh.key");
 const WITNESS_PUBKEY = WITNESS_KEY + ".pub";
+// C 的 root 管理密钥（与 B 的 id_rsa、witness 密钥都不同）：只用于 provisioning / 维护
+const WITNESS_ADMIN_KEY = join(HERE, "build", "witness-admin-ssh.key");
+const WITNESS_ADMIN_PUBKEY = WITNESS_ADMIN_KEY + ".pub";
 const PIN_WITNESS = join(HERE, "build", "pinned-witness.pub");
 const B_SSH_KEY = join(process.env.HOME || "/root", ".ssh", "id_rsa");
 const sshW = (cmd) => { const r = run("ssh", [...SSH_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", WITNESS, cmd]); return { ...r, out: stripBanner(r.out) }; };
@@ -550,6 +553,32 @@ if (!existsSync(WITNESS_KEY)) {
   run("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "lume-witness-ops", "-f", WITNESS_KEY]);
   chmodSync(WITNESS_KEY, 0o600);
 }
+if (!existsSync(WITNESS_ADMIN_KEY)) {
+  run("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "lume-witness-admin", "-f", WITNESS_ADMIN_KEY]);
+  chmodSync(WITNESS_ADMIN_KEY, 0o600);
+}
+const adminFp = (run("ssh-keygen", ["-lf", WITNESS_ADMIN_PUBKEY]).out.match(/\S+ \S+/) || [""])[0].split(" ")[1] || "";
+const sshAdmin = (cmd, opts = {}) => {
+  const r = run("ssh", [...SSH_OPTS, "-i", WITNESS_ADMIN_KEY, "-o", "IdentitiesOnly=yes", WITNESS_ROOT, cmd], opts);
+  return { ...r, out: stripBanner(r.out) };
+};
+const adminReachable = () => run("ssh", [...SSH_OPTS, "-i", WITNESS_ADMIN_KEY, "-o", "IdentitiesOnly=yes", WITNESS_ROOT, "id -un"]).status === 0;
+const sharedRootReachable = () => run("ssh", [...SSH_OPTS, WITNESS_ROOT, "id -un"]).status === 0;
+let adminBootstrapped = false;
+if (!adminReachable() && sharedRootReachable()) {
+  // 首次：用共享密钥把 witness-admin 公钥装进 C 的 root（之后共享密钥会被移除）
+  const adminPub = readFileSync(WITNESS_ADMIN_PUBKEY, "utf8").trim();
+  const bootScript = [
+    "set -e",
+    "mkdir -p /root/.ssh && chmod 700 /root/.ssh",
+    "touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys",
+    `grep -qxF '${adminPub}' /root/.ssh/authorized_keys || echo '${adminPub}' >> /root/.ssh/authorized_keys`,
+    "echo MARK_ADMIN_BOOTSTRAP",
+  ].join("\n");
+  const boot = run("ssh", [...SSH_OPTS, WITNESS_ROOT, "bash -s"], { input: bootScript });
+  adminBootstrapped = boot.status === 0 && stripBanner(boot.out).includes("MARK_ADMIN_BOOTSTRAP");
+}
+const adminReachable2 = adminReachable();
 const witnessKeyFp = (run("ssh-keygen", ["-lf", WITNESS_PUBKEY]).out.match(/\S+ \S+/) || [""])[0].split(" ")[1] || "";
 const bKeyFp = (run("ssh-keygen", ["-lf", B_SSH_KEY + ".pub"]).out.match(/\S+ \S+/) || [""])[0].split(" ")[1] || "";
 const witnessKeyDistinct = /^SHA256:/.test(witnessKeyFp) && witnessKeyFp !== bKeyFp;
@@ -570,7 +599,7 @@ if (!witnessReachable()) {
     "rm -rf /opt/lume-witness",
     "echo MARK_WITNESS_USER",
   ].join("\n");
-  const prov = run("ssh", [...SSH_OPTS, WITNESS_ROOT, "bash -s"], { input: provScript });
+  const prov = sshAdmin("bash -s", { input: provScript });
   witnessProvisioned = prov.status === 0 && stripBanner(prov.out).includes("MARK_WITNESS_USER");
   // 新见证身份（独立用户/密钥）重新带外登记：旧 pin 作废
   rmSync(PIN_WITNESS, { force: true });
@@ -708,6 +737,39 @@ assert("M14 witness key owned by the witness user (0600), private dir 0700, enro
 assert("M14 witness user cannot write root-owned files on C (non-root role)",
   wRootWritable === "denied", wRootWritable);
 
+// ── M15: 把 C 的 root 对共享密钥（B 用的 id_rsa）的授权移除：B 的钥匙连 C 的 root 都登不上 ──
+const sharedPub = readFileSync(B_SSH_KEY + ".pub", "utf8").trim();
+const sharedLeftBefore = sshAdmin(`grep -cF '${sharedPub}' /root/.ssh/authorized_keys 2>/dev/null || true`).out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
+const remScript = [
+  "set -e",
+  "cp -p /root/.ssh/authorized_keys /root/.ssh/authorized_keys.pre-separation",
+  `grep -vxF '${sharedPub}' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.new || true`,
+  "mv /root/.ssh/authorized_keys.new /root/.ssh/authorized_keys",
+  "chmod 600 /root/.ssh/authorized_keys",
+  "echo MARK_SHARED_REMOVED",
+].join("\n");
+// 已移除过就不再动（保留 pre-separation 备份）
+const rem = sharedLeftBefore === "0" ? { status: 0, out: "MARK_SHARED_REMOVED (already removed)" } : sshAdmin("bash -s", { input: remScript });
+const sharedRootAfter = run("ssh", [...SSH_OPTS, WITNESS_ROOT, "id -un"]);
+const sharedRootDenied = sharedRootAfter.status !== 0 && /Permission denied/i.test(sharedRootAfter.out);
+const sharedWitnessAfter = run("ssh", [...SSH_OPTS, "-i", B_SSH_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]);
+const sharedWitnessDenied = sharedWitnessAfter.status !== 0 && /Permission denied/i.test(sharedWitnessAfter.out);
+const sharedLeftOnC = sshAdmin(`grep -cF '${sharedPub}' /root/.ssh/authorized_keys || true`).out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
+const adminOnB = ssh(`grep -cF '${readFileSync(WITNESS_ADMIN_PUBKEY, "utf8").trim()}' /root/.ssh/authorized_keys 2>/dev/null || true`).out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
+const adminStillWorks = adminReachable();
+assert("M15 C's root no longer authorizes the shared key (B's id_rsa) — removed, with a backup kept on C",
+  rem.status === 0 && stripBanner(rem.out).includes("MARK_SHARED_REMOVED") && sharedLeftOnC === "0" &&
+  sshAdmin("test -f /root/.ssh/authorized_keys.pre-separation && echo yes || echo no").out.includes("yes"),
+  `rem=${rem.status} left=${sharedLeftOnC}`);
+assert("M15 B's SSH key (id_rsa) can no longer log in to C at all (root or witness → Permission denied)",
+  sharedRootDenied && sharedWitnessDenied, `root=${sharedRootAfter.status} witness=${sharedWitnessAfter.status}`);
+assert("M15 C's root is reachable only with the dedicated witness-admin key (distinct from B's key and the witness key)",
+  adminStillWorks && /^SHA256:/.test(adminFp) && adminFp !== bKeyFp && adminFp !== witnessKeyFp &&
+  (process.platform === "win32" || statPinMode(WITNESS_ADMIN_KEY) === "600"),
+  `adminFp=${adminFp} reach=${adminStillWorks}`);
+assert("M15 witness-admin key is not authorized on B (B cannot use the admin key)",
+  adminOnB === "0", `onB=${adminOnB}`);
+
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
 const remotePrivList = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
@@ -725,7 +787,7 @@ const result = {
       isolation: "unshare -n (no network) + setpriv --reuid=65534 (nobody) + read-only verify-side bundle (no execution-side code, no private keys)" },
     witness_side: { host: wHost, kernel: wKernel, machine_id: wMachineId,
       user: WITNESS_USER,
-      holds: ["witness private key (0600 witness, never leaves C)", "own out-of-band pinned root CA certificate + enrollment record", "dedicated SSH key (ed25519, only on A, distinct from B's key)"],
+      holds: ["witness private key (0600 witness, never leaves C)", "own out-of-band pinned root CA certificate + enrollment record", "dedicated SSH keys (witness ed25519 for the role, witness-admin ed25519 for provisioning; both only on A, distinct from B's key)"],
       role: "independent verification of B's root manifest + artifact digests + CRL against its own pin, signs a witness receipt (Ed25519)" },
   },
   checks: {
@@ -778,8 +840,12 @@ const result = {
     witness_b_key_cannot_auth: bKeyCannotWitness,
     witness_key_not_on_b: witnessKeyNotOnB,
     witness_non_root_files: wKeyPerm === "witness 600" && wDirPerm === "witness 700" && wEnrollPerm === "witness 600" && wRootWritable === "denied",
+    witness_shared_key_removed_from_c_root: rem.status === 0 && sharedLeftOnC === "0",
+    witness_b_key_cannot_reach_c_at_all: sharedRootDenied && sharedWitnessDenied,
+    witness_admin_key_separate: adminStillWorks && adminFp !== bKeyFp && adminFp !== witnessKeyFp,
+    witness_admin_key_not_on_b: adminOnB === "0",
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. The first-use root CA pin is additionally recorded in an enrollment file (fingerprint computed independently on both machines and compared out-of-band, persisted across runs; replacing the pinned cert or tampering the record is rejected). A third distinct physical machine (Alibaba Cloud ECS, a different cloud vendor from B) acts as an independent witness (M13): it pins B's root CA out-of-band into its own enrollment record, independently verifies B's root manifest + artifact digests + CRL against that pin, and signs a witness receipt (Ed25519, witness key only on C) binding the manifest sha256 / CA fingerprint / epoch; A verifies the receipt against C's pinned witness public key (tampered receipt / wrong witness key / tampered manifest / tampered artifact are all rejected). Credential separation (M14): the witness role runs on C as a dedicated non-root user (witness) with its own ed25519 SSH key (distinct from the key used for B), the witness key is not authorized on B, B's SSH key cannot authenticate as the witness user on C, and the witness key/dir/enrollment are owned by the witness user (0600/0700) rather than root. However C's root account still trusts the shared key (provisioning path) and C is still administered by the same operator, and C's copy of B's artifacts is couriered by A over SSH — this is not an independent third-party operator. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. The first-use root CA pin is additionally recorded in an enrollment file (fingerprint computed independently on both machines and compared out-of-band, persisted across runs; replacing the pinned cert or tampering the record is rejected). A third distinct physical machine (Alibaba Cloud ECS, a different cloud vendor from B) acts as an independent witness (M13): it pins B's root CA out-of-band into its own enrollment record, independently verifies B's root manifest + artifact digests + CRL against that pin, and signs a witness receipt (Ed25519, witness key only on C) binding the manifest sha256 / CA fingerprint / epoch; A verifies the receipt against C's pinned witness public key (tampered receipt / wrong witness key / tampered manifest / tampered artifact are all rejected). Credential separation (M14): the witness role runs on C as a dedicated non-root user (witness) with its own ed25519 SSH key (distinct from the key used for B), the witness key is not authorized on B, B's SSH key cannot authenticate as the witness user on C, and the witness key/dir/enrollment are owned by the witness user (0600/0700) rather than root. C's root no longer trusts the shared key (M15): it is authorized only for the dedicated witness-admin key (kept on A, distinct from B's key), and B's SSH key can no longer log in to C at all (root or witness); a backup of the pre-separation authorized_keys is kept on C. C is still administered by the same operator (the operator holds the witness, witness-admin and B keys), and C's copy of B's artifacts is couriered by A over SSH — this is not an independent third-party operator. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));
