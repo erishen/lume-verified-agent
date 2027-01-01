@@ -14,20 +14,21 @@
 | L5.5 | 网关证据接入 TR-2 可信根存储（append-only 日志 + 只读存储 + 可信时间戳） | `make demo-gateway-trustroot` | 10/10 |
 | L5.6 | 客户端会话日志 ↔ 网关观察交叉校验（打破同源自指） | `make demo-client-log-crosscheck` | 9/9 |
 | L5.7 | 官方 MCP SDK 路径（协议层由 SDK 承担，复用参考运行时） | `make demo-mcp-sdk` | 11/11 |
-| L5.8 | 跨物理机器信任根分离（两台真实物理机；根清单 pin + X.509 根 CA 证书链 + CRL + OCSP） | `make demo-cross-machine` | 51/51 |
+| L5.8 | 跨物理机器信任根分离（两台真实物理机；根清单 pin + X.509 根 CA 证书链 + CRL + OCSP） | `make demo-cross-machine` | 66/66 |
+| L5.9 | 第三方见证者（第三台物理机 C：阿里云 ECS，不同云厂商；独立 pin + 独立校验根清单/摘要/CRL + 见证回执） | `make demo-cross-machine`（`witness_*` 检查项） | 11/11 |
 
-> 注：`evidence/<demo>/result.json` 的 `checks` 是汇总布尔项（如 cross-machine 30 项），断言数见各 demo 输出与对应文档（上表右侧列为文档记录的断言数）。
+> 注：`evidence/<demo>/result.json` 的 `checks` 是汇总布尔项（如 cross-machine 45 项，其中 34 项归 L5.8、11 项归 L5.9），断言数见各 demo 输出与对应文档（上表右侧列为文档记录的断言数）。
 
 ## 2. 评级
 
 **评级：Partial（主项达成，生产级信任根缺口仍在）**
 
-- 全部 8 个子项的证据全绿（`l5-report.mjs` exit 0）。
+- 全部 9 个子项的证据全绿（`l5-report.mjs` exit 0）。
 - 评级**保持 Partial**：下面 5 条边界没有达成之前，不应对外标 Implemented；若标，边界声明必须随评级一起出现。
 
 ## 3. 仍未达成的边界
 
-1. **独立第三方运维者**：执行侧 A（本机 macOS）与验证侧 B（腾讯云）由同一运维者经 SSH 管理。
+1. **独立第三方运维者**：执行侧 A（本机 macOS）、验证侧 B（腾讯云）与见证者 C（阿里云 ECS）由同一运维者经同一 SSH 密钥管理；C 拿到的 B 工件由 A 经 SSH 中转（见证回执只证明 C 在自己的 pin 下独立校验了清单字节）。
 2. **硬件信任根**：跨机传输真实性依赖 SSH 主机/用户密钥（非硬件信任根 / HSM）。
 3. **硬件 TEE**：远端隔离是 OS 命名空间（`unshare -n` + nobody），非硬件隔离执行。
 4. **TOFU pin**：根公钥 / 根 CA 证书 pin 为首次带外登记，首次 pin 经 SSH 完成。
@@ -35,7 +36,7 @@
 
 ## 4. 何时可升级为 Implemented
 
-- 引入**独立运维者**（第二台云主机、不同凭据/账户，验证侧与执行侧不同管理域）；
+- 引入**独立运维者**（验证侧 / 见证者由不同凭据/账户的人管理——C 已用不同云厂商的主机，但仍是同一运维者）；
 - 或把**根 pin 换成硬件信任根 / HSM**（根密钥不出 HSM、pin 走硬件证明）；
 - 或把**远端验证侧放进硬件 TEE**（远程证明替代 OS 命名空间隔离）；
 - 或对外提供**公网 OCSP / 第三方 CA 交叉签名**。

@@ -35,7 +35,10 @@ import { chainVerify, certDerSha256 } from "./pki.mjs";
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
+// 只在作为主脚本运行时执行 CLI（被 witness.mjs 等 import 时不能触发）
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 const arg = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
@@ -101,7 +104,7 @@ function artifactEntries(dir) {
   return out;
 }
 
-if (cmd === "keygen") {
+if (isMain && cmd === "keygen") {
   const priv = arg("-k", join(HERE, "build", "root.key")), pub = arg("-p", join(HERE, "build", "root.pub"));
   mkdirSync(dirname(priv), { recursive: true });
   mkdirSync(dirname(pub), { recursive: true });
@@ -113,7 +116,7 @@ if (cmd === "keygen") {
   process.exit(0);
 }
 
-if (cmd === "create") {
+if (isMain && cmd === "create") {
   const dir = arg("--dir", join(HERE, "build"));
   const key = arg("--key", join(HERE, "build", "root.key"));
   const keyId = arg("--key-id", "root-key-1");
@@ -142,7 +145,7 @@ if (cmd === "create") {
   process.exit(0);
 }
 
-if (cmd === "verify") {
+if (isMain && cmd === "verify") {
   const mf = argv[1];
   const pubFile = arg("--root-pub", "");
   const caFile = arg("--root-ca", "");
@@ -208,5 +211,7 @@ if (cmd === "verify") {
   process.exit(0);
 }
 
-console.error("usage: node trustroot/root-manifest.mjs keygen|create|verify ...");
-process.exit(2);
+if (isMain) {
+  console.error("usage: node trustroot/root-manifest.mjs keygen|create|verify ...");
+  process.exit(2);
+}
