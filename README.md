@@ -656,6 +656,11 @@ attack log inside Evidence**:
   **子 OpenCode 会话真实驱动**（`stack=opencode`，2 轮 verify reject→pass，`agent.retry` 记录），
   `opencode.json` 项目级 MCP 配置；非 Lume 专属任务（`inventory.csv` 原生数据 + 通用 describe 程序）。
   见 `docs/experiment-autonomous-loop.md`。
+- **跨管理域信任分离（2027-01-01）**：`make demo-cross-domain`——签名预言机容器（私钥只挂载此容器）
+  → 执行侧经 HTTP 签名 → 验证侧独立容器（`--network none --read-only`，bundle 无执行侧代码、无私钥）
+  跑 `verify-contract` / `verify-attestation --pub`（信任根带外来自 `/pubkey`）/ `evaluate-plugins`；
+  负例（篡改 `source`→契约 FAIL + 验签 BROKEN、攻击者密钥伪造→验签 BROKEN、无 `--pub`→拒绝）。
+  诚实口径：容器同宿主内核，分离管理域非物理机。见 `docs/trust-domain.md` §4。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

@@ -35,3 +35,31 @@
 | 4. 不可变存储 | evidence 本地文件 | append-only 存储 / 内容寻址归档（TR-2） |
 
 **诚实口径**：验证侧逻辑独立 + 私钥服务端 + 外部公钥已达成；**同宿主/同管理域**仍未消除（同机器、同用户、共享文件系统）。跨机器/跨管理域的信任根分离属后续演进。
+
+## 4. 跨管理域分离（容器化，2027-01-01，`make demo-cross-domain`）
+
+把上表第 1–3 行推进到**跨管理域**：用真实容器隔离（不同文件系统 / 进程 / 网络命名空间、不同 UID、无共享文件除显式只读挂载）：
+
+| 域 | 形态 | 隔离手段 |
+|---|---|---|
+| **执行侧** | Host | 经 HTTP 请求签名（客户端从不接触私钥） |
+| **签名预言机** | `node:24-slim` 容器（`lume-oracle-crossdomain`，`127.0.0.1:8735`） | 私钥**只挂载到此容器**（`-v oracle-key:/key:ro`），其余容器无此挂载 |
+| **验证侧 · 契约** | `python:3.12-slim` 容器 | `--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user <uid>`，bundle 只读挂载 |
+| **验证侧 · 验签/验收** | `node:24-slim` 容器 | 同上；**信任根带外**：`--pub trusted-pub.pem` 来自预言机 `/pubkey` 端点，而非 evidence 内嵌 `public_key` |
+
+**验证侧 bundle 只含**：`contracts/{verify-contract.py,canonical.py}` · `attestation/{verify-attestation.mjs,lib.mjs}` · `evaluator/{evaluate-plugins.mjs,tasks.json,acceptance-*.json,plugins/*}` · `data/raw/inventory.csv` · `evidence.json` · `trusted-pub.pem`——**无执行侧代码、无 `.key`、无 `PRIVATE KEY`**（脚本断言）。
+
+**结果（16/16 断言）**：
+
+| 断言 | 结果 |
+|---|---|
+| C1 执行侧经 HTTP 调预言机容器签名（私钥只在预言机容器） | ✓ `signer=remote-signing-oracle`，`/pubkey` 可达 |
+| C2 验证容器（python）`verify-contract` | ✓ **CONTRACT INTACT** |
+| C3 验证容器（node）`verify-attestation --pub` 外部公钥 | ✓ **ATTESTATION OK** |
+| C4 验证容器（node）`evaluate-plugins --task autonomous-loop` | ✓ **ACCEPT** |
+| C5 篡改 evidence（`source` 改一行）→ 契约 FAIL + 验签 BROKEN | ✓ |
+| C6 伪造签名（攻击者密钥，内嵌攻击者公钥）→ 验签 BROKEN（外部 `--pub` 不认） | ✓ |
+| C7 无 `--pub` → 拒绝（exit 2） | ✓ |
+| C8 bundle / 验证容器无执行侧代码、无私钥 | ✓ |
+
+**诚实口径**：容器在同一宿主内核上——分离的是**管理域**（文件系统/网络/进程命名空间、UID、只读挂载、验证侧 `--network none`），**不是独立物理机器**；跨物理机器的信任根分离（不同主机/不同运维者）仍需真实多机部署。产物 `evidence/cross-domain.json`，脚本 `scripts/test-cross-domain.mjs`。
