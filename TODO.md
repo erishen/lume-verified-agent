@@ -74,7 +74,15 @@
 - **真实调用**：OpenCode 会话（真实 Agent，非模拟脚本）通过 MCP stdio 自主调用 `read_data`（返回数据+sha256）→ `generate_program`（program_sha256）→ `machine_verify`（verdict=pass）→ `execute`（exit 0, n=5 sum=180）——4 工具全成功，服务端授权（policy-checked）。
 - **Evidence 落地**：会话 JSONL（4 条 authorized=True, stack=opencode）→ 网关侧 collector 独立组装 `evidence/mcp-opencode.json` → `verify-contract.py` **CONTRACT INTACT**（含 `mcp.stack=opencode` 外部 Agent、`tool_calls.digest`、`mcp.decisions`、`mcp.authority`）。
 - **修复（真实接入健壮性）**：gateway 的 `process.on("SIGTERM/SIGINT")` 原注册在 `for await (stdin)` **之后**——`for await` 阻塞等待 stdin，循环后的注册代码到 EOF 才执行 = **信号处理永不生效**（MCP 长连接被外部终止时丢证据）。已把 writeEvidence + 信号注册移到循环**前**：SIGTERM/SIGINT/stdin-EOF 三路径都落 evidence（独立测试：SIGTERM → evidence written，tool_calls=1 落盘；`make demo-mcp`/`--deny`/`--spoof` 回归全绿）。
-- **遗留**：当前 OpenCode 会话连的 gateway 进程是接入时 spawn 的旧代码（无信号处理）；新代码已就位，下次 MCP 重连/新会话生效。传输仍为 stdio 参考协议（非完整 MCP SDK），MCP 长连接下 evidence 在会话终止时落地（已修）。
+- **遗留（已解决 2027-01-01）**：新代码已生效——真实自主任务闭环（2027-01-01）用新 gateway（`opencode.json` 新会话 spawn，含信号处理 + `generate_program` 客户端程序 + `machine_verify` 非负语义 + `execute` 通用执行）。传输仍为 stdio 参考协议（非完整 MCP SDK），MCP 长连接下 evidence 在会话终止时落地（已修）。
+
+**真实自主任务闭环成果（2027-01-01）**
+- **完整闭环**：OpenCode 自主规划 → `read_data` → `generate_program`（第一版含负值）→ `machine_verify` **REJECT**（`data contains 1 negative value(s): [-5] — filter anomalies`）→ 据反馈**自行修复** → `generate_program`（过滤负值）→ `machine_verify` **PASS** → `execute` → `mean = 27.5`。
+- **证据**：`evidence/opencode-loop.json`——`stack=opencode`、2 轮 `machine_verify`（reject→pass）、`agent.retry="self-repaired after machine feedback"`、网关侧 collector 独立收集（`server_authority=true`）。
+- **独立验收**：`evaluator/acceptance-autonomous.json`（spec_sha256 自哈希）+ `autonomous-loop` 插件（独立读 CSV 重算 mean）→ **ACCEPT**（3/3 checks）；`verify-contract` **CONTRACT INTACT**。
+- **工程改动**：`generate_program` 接受客户端 `program`（不自造）、`machine_verify` 非负语义校验（失败给 fixable reason）、`execute` 执行客户端程序；`evaluator/plugins/autonomous-loop.mjs`、`acceptance-autonomous.json`、`tasks.json` 注册；`scripts/test-autonomous-gateway.mjs`（16 断言）；`make demo-autonomous-loop` 全绿。
+- **任务**：非 Lume 专属（`data/raw/inventory.csv` 原生 CSV，`quantity` 含负值陷阱 + 通用 describe 程序）。
+- **相关文件**：`docs/experiment-autonomous-loop.md` · `evaluator/acceptance-autonomous.json` · `evaluator/plugins/autonomous-loop.mjs` · `gateway/mcp-tool-gateway.mjs` · `gateway/evidence-collector.mjs` · `opencode.json` · `scripts/test-autonomous-gateway.mjs` · `evidence/opencode-loop.json`
 
 **相关文件**：`gateway/mcp-tool-gateway.mjs`（信号处理重构） · `gateway/evidence-collector.mjs` · `gateway/external-agent.mjs` · `contracts/tool-call.schema.json` · `auth/agent-auth-bind.mjs` · `opencode.json`（项目级 MCP 配置） · `evidence/mcp-opencode.json`（真实接入 evidence）
 
