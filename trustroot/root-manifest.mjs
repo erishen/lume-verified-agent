@@ -8,7 +8,14 @@
  *
  *   root-manifest.json = { schema, root_key_id, epoch, generated_at,
  *                          artifacts: { attest_pub, ts_pub, exec_keyring: {path, sha256, bytes} },
+ *                          pki: { signer_cert, ca_cert_sha256 },   // PKI 模式（--signer-cert/--ca-cert）
  *                          signature: ed25519(canon(manifest 去 signature)) }
+ *
+ * 两种校验模式：
+ *   --root-pub <root.pub>  裸根公钥 pin（M8，TOFU）
+ *   --root-ca  <ca.crt>    **PKI 模式（M9）**：signer_cert 链到 pin 的根 CA（含有效期，
+ *                          可 `--at <epoch>` 做过期测试）→ 证书公钥验签清单 → 核对摘要；
+ *                          清单的 ca_cert_sha256 必须绑定到该 CA（换 CA 即失效）
  *
  * 执行侧/消费方在**首次带外登记**时 pin 住 B 的 root.pub（`--root-pub`），之后每次校验清单
  * 都必须用 pin 的根公钥验签，并核对清单摘要与拿到的文件一致——B 的信任根密钥轮换或
@@ -16,11 +23,13 @@
  *
  * 用法:
  *   node trustroot/root-manifest.mjs keygen -k <root.key> -p <root.pub>
- *   node trustroot/root-manifest.mjs create --dir <public-dir> --key <root.key> [--key-id root-key-1] [--epoch N] [-o root-manifest.json]
+ *   node trustroot/root-manifest.mjs create --dir <public-dir> --key <root.key> [--key-id root-key-1] [--epoch N] [--signer-cert <root-leaf.crt> --ca-cert <ca.crt>] [-o root-manifest.json]
  *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-pub <root.pub> [--dir <public-dir>]
+ *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-ca <ca.crt> [--at <epoch>] [--dir <public-dir>]
  *   exit 0 = ROOT MANIFEST OK；2 = BROKEN / 参数错误
  */
-import { generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
+import { generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, X509Certificate } from "node:crypto";
+import { chainVerify, certDerSha256 } from "./pki.mjs";
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -56,6 +65,16 @@ export function signManifest(manifest, privPem) {
 export function verifyManifest(manifest, sigHex, pubPem) {
   try {
     const key = createPublicKey(pubPem);
+    return verify(null, Buffer.from(manifestPayload(manifest), "utf8"), key, Buffer.from(String(sigHex || ""), "hex"));
+  } catch {
+    return false;
+  }
+}
+
+/** 用证书公钥验签清单 */
+export function verifyManifestWithCert(manifest, sigHex, certPem) {
+  try {
+    const key = new X509Certificate(certPem).publicKey;
     return verify(null, Buffer.from(manifestPayload(manifest), "utf8"), key, Buffer.from(String(sigHex || ""), "hex"));
   } catch {
     return false;
@@ -103,6 +122,14 @@ if (cmd === "create") {
     generated_at: new Date().toISOString(),
     artifacts: artifactEntries(dir),
   };
+  const signerCert = arg("--signer-cert", "");
+  const caCert = arg("--ca-cert", "");
+  if (signerCert && caCert) {
+    manifest.pki = {
+      signer_cert: readFileSync(signerCert, "utf8"),
+      ca_cert_sha256: certDerSha256(readFileSync(caCert, "utf8")),
+    };
+  }
   manifest.signature = signManifest(manifest, readFileSync(key, "utf8"));
   writeFileSync(out, JSON.stringify(manifest, null, 2));
   writeFileSync(epochFile, String(epoch));
@@ -113,9 +140,11 @@ if (cmd === "create") {
 if (cmd === "verify") {
   const mf = argv[1];
   const pubFile = arg("--root-pub", "");
+  const caFile = arg("--root-ca", "");
   const dir = arg("--dir", "");
-  if (!mf || !pubFile) {
-    console.error("usage: node trustroot/root-manifest.mjs verify <root-manifest.json> --root-pub <root.pub> [--dir <public-dir>]");
+  const atArg = arg("--at", "");
+  if (!mf || (!pubFile && !caFile)) {
+    console.error("usage: node trustroot/root-manifest.mjs verify <root-manifest.json> --root-pub <root.pub> | --root-ca <ca.crt> [--at <epoch>] [--dir <public-dir>]");
     process.exit(2);
   }
   let manifest;
@@ -125,9 +154,28 @@ if (cmd === "verify") {
   if (manifest.schema !== ROOT_MANIFEST_SCHEMA) {
     console.log(`ROOT MANIFEST BROKEN (unsupported schema: ${manifest.schema})`); process.exit(2);
   }
-  const sigOk = verifyManifest(manifest, manifest.signature, readFileSync(pubFile, "utf8"));
-  if (!sigOk) {
-    console.log("ROOT MANIFEST BROKEN (signature INVALID against pinned root public key)"); process.exit(2);
+  if (caFile) {
+    // PKI 模式：signer_cert 链到 pin 的根 CA（含有效期）→ 证书公钥验签
+    const caPem = readFileSync(caFile, "utf8");
+    const signer = manifest.pki?.signer_cert;
+    if (!signer) {
+      console.log("ROOT MANIFEST BROKEN (no PKI signer_cert in manifest)"); process.exit(2);
+    }
+    if (manifest.pki.ca_cert_sha256 !== certDerSha256(caPem)) {
+      console.log("ROOT MANIFEST BROKEN (manifest CA binding does not match the pinned root CA)"); process.exit(2);
+    }
+    const chain = chainVerify(signer, caPem, atArg ? Number(atArg) : null);
+    if (!chain.ok) {
+      console.log(`ROOT MANIFEST BROKEN (signer cert chain/validity: ${chain.detail})`); process.exit(2);
+    }
+    if (!verifyManifestWithCert(manifest, manifest.signature, signer)) {
+      console.log("ROOT MANIFEST BROKEN (signature INVALID against signer certificate public key)"); process.exit(2);
+    }
+  } else {
+    const sigOk = verifyManifest(manifest, manifest.signature, readFileSync(pubFile, "utf8"));
+    if (!sigOk) {
+      console.log("ROOT MANIFEST BROKEN (signature INVALID against pinned root public key)"); process.exit(2);
+    }
   }
   if (dir) {
     for (const [name, file] of ARTIFACTS) {
@@ -142,7 +190,7 @@ if (cmd === "verify") {
       }
     }
   }
-  console.log(`ROOT MANIFEST OK — epoch=${manifest.epoch} root_key_id=${manifest.root_key_id} artifacts=${Object.keys(manifest.artifacts || {}).length} (ed25519 verified against pinned root public key)`);
+  console.log(`ROOT MANIFEST OK — epoch=${manifest.epoch} root_key_id=${manifest.root_key_id} artifacts=${Object.keys(manifest.artifacts || {}).length} (${caFile ? "PKI: signer cert chained to pinned root CA" : "ed25519 verified against pinned root public key"})`);
   process.exit(0);
 }
 

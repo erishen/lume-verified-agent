@@ -16,6 +16,20 @@ LOG=$RUN/append-log.jsonl
 STORE=$RUN/store
 CMD=${1:-}
 
+# 用根私钥重签 root-manifest（PKI 模式：携带 root-leaf.crt + ca_cert_sha256）
+make_manifest() {
+  node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 \
+    --signer-cert "$PUB/root-leaf.crt" --ca-cert "$PUB/root-ca.crt" >/dev/null
+  chmod 444 "$PUB/root-manifest.json"
+}
+# 用根 CA 给 attest.key / ts.key / root.key 签叶子证书（证书公钥 == 对应 .pub）
+issue_certs() {
+  node "$BUNDLE/trustroot/pki.mjs" issue --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/attest.key" --pub "$PUB/attest.pub" --name attest --cert "$PUB/attest.crt" >/dev/null
+  node "$BUNDLE/trustroot/pki.mjs" issue --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/ts.key" --pub "$PUB/ts.pub" --name ts --cert "$PUB/ts.crt" >/dev/null
+  node "$BUNDLE/trustroot/pki.mjs" issue --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" --key "$PRIV/root.key" --pub "$PUB/root.pub" --name root-leaf --cert "$PUB/root-leaf.crt" >/dev/null
+  chmod 444 "$PUB/attest.crt" "$PUB/ts.crt" "$PUB/root-leaf.crt"
+}
+
 case "$CMD" in
   init)
     mkdir -p "$PRIV" "$PUB" "$BUNDLE" "$(dirname "$LOG")" "$STORE"
@@ -34,16 +48,37 @@ case "$CMD" in
     # 每轮实验清理上一轮的 evidence / append-log / read-only store（信任根密钥保留）
     rm -f "$RUN/evidence.json" "$RUN/evidence-tampered.json" "$RUN/evaluated.json" "$LOG"
     rm -rf "$STORE"/*
-    # 根清单：对 attest.pub / ts.pub / exec-keys.json 的 sha256 清单做根签名
-    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
-    chmod 444 "$PUB/root-manifest.json"
+    # 根 CA（ca.key 0700 root，只在 B）：签叶子证书；root-manifest 的 signer_cert 链到它
+    [ -f "$PRIV/ca.key" ] || node "$BUNDLE/trustroot/pki.mjs" init-ca --key "$PRIV/ca.key" --cert "$PUB/root-ca.crt" --days 3650 >/dev/null
+    chmod 600 "$PRIV/ca.key"; chmod 444 "$PUB/root-ca.crt"
+    [ -f "$PUB/root-leaf.crt" ] || issue_certs
+    # 根清单：对 attest.pub / ts.pub / exec-keys.json 的 sha256 清单做根签名（携带 signer_cert）
+    make_manifest
     echo "MARK_INIT: $(hostname) $(cat /etc/machine-id)"
     ;;
   refresh-manifest)
     # 根清单刷新（keyring 变更后）：由根私钥重新签名，epoch 递增
-    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
-    chmod 444 "$PUB/root-manifest.json"
+    make_manifest
     echo "MARK_MANIFEST: refreshed"
+    ;;
+  root-ca)
+    cat "$PUB/root-ca.crt"
+    ;;
+  rotate-ca)
+    # 负例：轮换根 CA（旧 CA 备份为 ca.key.bak / ca.crt.bak，重新签发全部叶子证书）
+    cp -p "$PRIV/ca.key" "$PRIV/ca.key.bak"; cp -p "$PUB/root-ca.crt" "$PUB/ca.crt.bak"
+    node "$BUNDLE/trustroot/pki.mjs" init-ca --key "$PRIV/ca.key" --cert "$PUB/root-ca.crt" --cn lume-root-ca-2 --days 3650 >/dev/null
+    chmod 600 "$PRIV/ca.key"; chmod 444 "$PUB/root-ca.crt"
+    issue_certs
+    make_manifest
+    echo "MARK_CA_ROTATED: lume-root-ca-2"
+    ;;
+  restore-ca)
+    mv -f "$PRIV/ca.key.bak" "$PRIV/ca.key"; mv -f "$PUB/ca.crt.bak" "$PUB/root-ca.crt"
+    chmod 600 "$PRIV/ca.key"; chmod 444 "$PUB/root-ca.crt"
+    issue_certs
+    make_manifest
+    echo "MARK_CA_RESTORED: lume-root-ca"
     ;;
   root-pub)
     cat "$PUB/root.pub"
@@ -53,19 +88,21 @@ case "$CMD" in
     ;;
   rotate-root-key)
     # 负例：轮换 B 的根密钥（旧根密钥备份为 root.key.bak，重新生成 root.pub + root-manifest）
-    cp -p "$PRIV/root.key" "$PRIV/root.key.bak"
+    cp -p "$PRIV/root.key" "$PRIV/root.key.bak"; cp -p "$PUB/root.pub" "$PUB/root.pub.bak"
     node "$BUNDLE/trustroot/root-manifest.mjs" keygen -k "$PRIV/root.key" -p "$PUB/root.pub" >/dev/null
     chmod 600 "$PRIV/root.key"; chmod 444 "$PUB/root.pub"
-    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-2 >/dev/null
+    issue_certs
+    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-2 \
+      --signer-cert "$PUB/root-leaf.crt" --ca-cert "$PUB/root-ca.crt" >/dev/null
     chmod 444 "$PUB/root-manifest.json"
     echo "MARK_ROOT_ROTATED: root-key-2"
     ;;
   restore-root-key)
     # 恢复轮换前的根密钥与根清单
-    mv -f "$PRIV/root.key.bak" "$PRIV/root.key"
-    chmod 600 "$PRIV/root.key"
-    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
-    chmod 444 "$PUB/root-manifest.json"
+    mv -f "$PRIV/root.key.bak" "$PRIV/root.key"; mv -f "$PUB/root.pub.bak" "$PUB/root.pub"
+    chmod 600 "$PRIV/root.key"; chmod 444 "$PUB/root.pub"
+    issue_certs   # 用恢复后的 root.key 重新签发 root-leaf.crt（证书公钥 == root.pub）
+    make_manifest
     echo "MARK_ROOT_RESTORED: root-key-1"
     ;;
   register-exec-pub)
@@ -84,8 +121,7 @@ case "$CMD" in
       console.log("MARK_REGISTER:",id,"active");
     ' "$PUB" "$KEYID" "$PUBFILE"
     # keyring 变更 → 根清单重新签名（epoch 递增）
-    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
-    chmod 444 "$PUB/root-manifest.json"
+    make_manifest
     ;;
   sign)
     # 验证侧信任根私钥签 attestation + 可信时间戳；执行侧从不接触这些私钥
@@ -153,11 +189,10 @@ case "$CMD" in
     ;;
   reset-exec-keys)
     chmod 644 "$PUB/exec-keys.json"; echo '{"keys":{}}' > "$PUB/exec-keys.json"; chmod 444 "$PUB/exec-keys.json"
-    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
-    chmod 444 "$PUB/root-manifest.json"
+    make_manifest
     ;;
   *)
-    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys|refresh-manifest|root-pub|root-manifest|rotate-root-key|restore-root-key" >&2
+    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys|refresh-manifest|root-pub|root-ca|root-manifest|rotate-root-key|restore-root-key|rotate-ca|restore-ca" >&2
     exit 2
     ;;
 esac

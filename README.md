@@ -691,7 +691,8 @@ attack log inside Evidence**:
   只在 A）↔ 腾讯云 `B_HOST`（独立验证侧 + 信任根，attestation/TS 私钥只在 B）；带外公钥注册与轮换、
   无网络 + nobody + 只读 bundle 隔离验证；B 的信任根文件由 `root.key` 签的 `root-manifest.json`
   （attest.pub/ts.pub/exec-keys.json 摘要）背书，A 以首次带外 pin 的 `root.pub` 验签 + 核对摘要；
-  33/33 断言（篡改/密钥轮换/错误 pin/根密钥轮换负例全 BROKEN）。
+  **PKI 升级**：B 的根 CA 给 attest/ts/root 密钥签叶子证书（含有效期），A 以带外 pin 的根 CA 证书做
+  证书链 + 有效期 + 摘要校验；41/41 断言（篡改/密钥轮换/错误 pin/根密钥轮换/过期/攻击者 CA/CA 轮换负例全 BROKEN）。
   见 `docs/cross-machine.md` 与 `docs/trust-domain.md` §9。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。

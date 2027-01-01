@@ -22,6 +22,10 @@
  *   M8 根清单 + 根公钥带外 pin：B 的 root.key 签 root-manifest.json（attest.pub / ts.pub /
  *      exec-keys.json 摘要）；A 首次带外 pin root.pub 并持久化，之后每次校验清单必须用
  *      pin 的根公钥验签 + 核对摘要；负例：篡改清单 / 错误 pin / 篡改 keyring / 轮换根密钥 → BROKEN
+ *   M9 PKI 升级：B 的根 CA（ca.key 0700 root）给 attest/ts/root-leaf 签叶子证书（含有效期），
+ *      root-manifest 携带 signer_cert 并绑定 CA；A 首次带外 pin 根 CA 证书（build/pinned-root-ca.crt），
+ *      校验链（openssl verify + 有效期）→ 证书公钥验签清单 → 摘要；attest/ts 公钥由证书认证；
+ *      负例：过期 / 攻击者 CA / 篡改清单 / B 轮换 CA → BROKEN
  *
  * 用法: node scripts/test-cross-machine.mjs [--remote root@B_HOST]
  */
@@ -76,7 +80,7 @@ const VERIFY_FILES = [
   "evaluator/evaluate-plugins.mjs", "evaluator/tasks.json", "evaluator/acceptance-autonomous.json",
   "evaluator/plugins/numeric-metrics.mjs", "evaluator/plugins/autonomous-loop.mjs",
   "trustroot/append-log.mjs", "trustroot/evidence-store.mjs", "trustroot/trusted-ts.mjs", "trustroot/keyring.mjs",
-  "trustroot/root-manifest.mjs",
+  "trustroot/root-manifest.mjs", "trustroot/pki.mjs",
   "data/raw/inventory.csv",
 ];
 for (const f of VERIFY_FILES) {
@@ -229,7 +233,8 @@ if (!pinExisted) {
 }
 const fetched = join(WORK, "root-fetch");
 mkdirSync(fetched, { recursive: true });
-for (const f of ["root-manifest.json", "attest.pub", "ts.pub", "exec-keys.json"]) {
+for (const f of ["root-manifest.json", "attest.pub", "ts.pub", "exec-keys.json", "root.pub",
+  "root-ca.crt", "attest.crt", "ts.crt", "root-leaf.crt"]) {
   run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
 }
 const mfPath = join(fetched, "root-manifest.json");
@@ -284,6 +289,78 @@ const rvRestored = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath,
 assert("M8 root key restored → manifest verifies against the pinned root key again",
   rvRestored.status === 0 && /ROOT MANIFEST OK/.test(rvRestored.out), rvRestored.out.trim());
 
+// ── M9: PKI 升级（X.509 根 CA + 叶子证书 + 有效期 + 证书链）──
+const PIN_CA = join(HERE, "build", "pinned-root-ca.crt");
+const pinCaExisted = existsSync(PIN_CA);
+if (!pinCaExisted) {
+  const rc = ssh(`${REMOTE_BASE}/remote.sh root-ca`);
+  writeFileSync(PIN_CA, rc.out.trim() + "\n");
+  chmodSync(PIN_CA, 0o444);
+}
+const remotePrivPki = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
+assert("M9 root CA keypair lives only on B (ca.key in B private dir; A holds only the pinned root CA cert)",
+  /ca\.key/.test(remotePrivPki.out) && !existsSync(join(WORK, "ca.key")) &&
+  /BEGIN CERTIFICATE/.test(readFileSync(PIN_CA, "utf8")) &&
+  (process.platform === "win32" || statPinMode(PIN_CA) === "444"),
+  `pinCaExisted=${pinCaExisted}`);
+
+const leafAttest = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--pub", join(fetched, "attest.pub")]);
+const leafTs = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "ts.crt"), "--ca", PIN_CA, "--pub", join(fetched, "ts.pub")]);
+const leafRoot = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "root-leaf.crt"), "--ca", PIN_CA, "--pub", join(fetched, "root.pub")]);
+assert("M9 attest / ts / root-leaf certs chain to the pinned root CA and match the .pub keys used for verification",
+  leafAttest.status === 0 && leafAttest.out.includes("CERT OK") &&
+  leafTs.status === 0 && leafTs.out.includes("CERT OK") &&
+  leafRoot.status === 0 && leafRoot.out.includes("CERT OK"),
+  `${leafAttest.out.trim()} | ${leafTs.out.trim()} | ${leafRoot.out.trim()}`);
+
+const rvPki = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--dir", fetched]);
+assert("M9 root manifest verified in PKI mode (signer cert chained to pinned root CA + digests match)",
+  rvPki.status === 0 && rvPki.out.includes("ROOT MANIFEST OK") && rvPki.out.includes("PKI"),
+  rvPki.out.trim());
+
+// M9 负例 1：证书过期（在有效期末尾之后校验）→ BROKEN
+const expiredAt = Math.floor(Date.now() / 1000) + 5 * 365 * 86400;
+const rvExpired = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--at", String(expiredAt)]);
+const expiredLeaf = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--at", String(expiredAt)]);
+assert("M9 negative: expired certificates rejected (validity window enforced)",
+  rvExpired.status !== 0 && /chain\/validity/.test(rvExpired.out) &&
+  expiredLeaf.status !== 0 && /CERT BROKEN/.test(expiredLeaf.out),
+  `${rvExpired.out.trim()} | ${expiredLeaf.out.trim()}`);
+
+// M9 负例 2：攻击者 CA（自签）→ 与 pin 的 CA 绑定不符 / 链校验失败
+const attackerCa = join(WORK, "attacker-ca.crt");
+run("node", ["trustroot/pki.mjs", "init-ca", "--key", join(WORK, "attacker-ca.key"), "--cert", attackerCa, "--days", "365"]);
+const rvAttackerCa = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", attackerCa, "--dir", fetched]);
+const leafAttackerCa = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", attackerCa, "--pub", join(fetched, "attest.pub")]);
+assert("M9 negative: attacker CA (self-signed) rejected (CA binding mismatch / chain fails)",
+  rvAttackerCa.status !== 0 && /CA binding does not match/.test(rvAttackerCa.out) &&
+  leafAttackerCa.status !== 0 && /CERT BROKEN/.test(leafAttackerCa.out),
+  `${rvAttackerCa.out.trim()} | ${leafAttackerCa.out.trim()}`);
+
+// M9 负例 3：篡改清单（PKI 模式）→ 签名 INVALID
+const rvPkiTampered = run("node", ["trustroot/root-manifest.mjs", "verify", tamperedMfPath, "--root-ca", PIN_CA, "--dir", fetched]);
+assert("M9 negative: tampered root manifest in PKI mode → signature INVALID",
+  rvPkiTampered.status !== 0 && /signature INVALID against signer certificate/.test(rvPkiTampered.out),
+  rvPkiTampered.out.trim());
+
+// M9 负例 4：B 轮换根 CA → 新证书链不再被旧 pin 接受；恢复后重新 OK
+const rotCa = ssh(`${REMOTE_BASE}/remote.sh rotate-ca`);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, join(WORK, "root-manifest-ca2.json")]);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(WORK, "attest-ca2.crt")]);
+const rvRotCa = run("node", ["trustroot/root-manifest.mjs", "verify", join(WORK, "root-manifest-ca2.json"), "--root-ca", PIN_CA]);
+const leafRotCa = run("node", ["trustroot/pki.mjs", "verify", join(WORK, "attest-ca2.crt"), "--ca", PIN_CA, "--pub", join(fetched, "attest.pub")]);
+assert("M9 negative: B rotated root CA → new cert chain rejected by the old pinned CA",
+  rotCa.status === 0 && rotCa.out.includes("MARK_CA_ROTATED: lume-root-ca-2") &&
+  rvRotCa.status !== 0 && /CA binding does not match/.test(rvRotCa.out) &&
+  leafRotCa.status !== 0 && /CERT BROKEN/.test(leafRotCa.out),
+  `${rvRotCa.out.trim()} | ${leafRotCa.out.trim()}`);
+ssh(`${REMOTE_BASE}/remote.sh restore-ca`);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, mfPath]);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
+const rvCaRestored = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--dir", fetched]);
+assert("M9 root CA restored → manifest + leaf certs verify against the pinned root CA again",
+  rvCaRestored.status === 0 && /ROOT MANIFEST OK/.test(rvCaRestored.out), rvCaRestored.out.trim());
+
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
 const remotePrivList = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
@@ -297,7 +374,7 @@ const result = {
   machines: {
     execution_side: { host: localHost, kernel: localKernel, holds: ["exec-host private key (chmod 600, never leaves A)", "gateway / tool host"] },
     verification_side: { host: remoteHost, kernel: remoteKernel, machine_id: remoteMachineId,
-      holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "root-manifest signing key (0700 root, never leaves B)", "exec-host keyring (out-of-band registered public key)"],
+      holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "root-manifest signing key (0700 root, never leaves B)", "root CA private key (0700 root, never leaves B)", "exec-host keyring (out-of-band registered public key)"],
       isolation: "unshare -n (no network) + setpriv --reuid=65534 (nobody) + read-only verify-side bundle (no execution-side code, no private keys)" },
   },
   checks: {
@@ -318,8 +395,12 @@ const result = {
     root_manifest_wrong_pin_rejected: rvWrongPin.status !== 0 && /signature INVALID/.test(rvWrongPin.out),
     root_manifest_artifact_mismatch_rejected: rvTamperedKr.status !== 0 && /sha256\/bytes mismatch/.test(rvTamperedKr.out),
     root_key_rotation_rejected_by_pin: rotRoot.status === 0 && rvRotated.status !== 0 && /signature INVALID/.test(rvRotated.out),
+    pki_chain_verified: rvPki.status === 0 && rvPki.out.includes("PKI") && leafAttest.status === 0 && leafTs.status === 0 && leafRoot.status === 0,
+    pki_expired_rejected: rvExpired.status !== 0 && expiredLeaf.status !== 0,
+    pki_attacker_ca_rejected: rvAttackerCa.status !== 0 && leafAttackerCa.status !== 0,
+    pki_ca_rotation_rejected_by_pin: rotCa.status === 0 && rvRotCa.status !== 0 && leafRotCa.status !== 0,
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP, and B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));

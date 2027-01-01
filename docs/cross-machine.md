@@ -7,9 +7,10 @@
 
 ```
 [物理机 A：本机 macOS / 执行侧]                    [物理机 B：腾讯云 Ubuntu / 独立验证侧 + 信任根]
-  exec-host.key（chmod 600，只在 A）                 attest.key + ts.key + root.key（0700 root，只在 B）
-  pinned-root.pub（带外登记一次，持久化）            exec-keys.json（带外注册 A 的公钥，active/rotated/revoked）
-  网关 + 工具宿主 → evidence + execution.receipt      root-manifest.json（root.key 签的摘要清单）
+  exec-host.key（chmod 600，只在 A）                 attest.key + ts.key + root.key + ca.key（0700 root，只在 B）
+  pinned-root.pub / pinned-root-ca.crt（带外登记）   exec-keys.json（带外注册 A 的公钥，active/rotated/revoked）
+  网关 + 工具宿主 → evidence + execution.receipt      root-manifest.json（root.key 签，携带 signer_cert）
+                                                    root-ca.crt + 叶子证书 attest.crt / ts.crt / root-leaf.crt
                     │                                        ▲
                     └─ evidence / exec-host.pub ──SSH/SCP───┘（带外公钥与证据分开发送）
                                                            │
@@ -23,19 +24,21 @@
 **私钥切分**：执行宿主私钥从不出 A；attestation 与可信时间戳私钥从不出 B。
 **带外信任根**：A 的 `exec-host.pub` 单独传输并在 B 的 keyring 注册为 active；B 的 `attest.pub`/`ts.pub` 留在 B 验证侧目录。
 **根清单 pin（M8）**：B 用 `root.key` 签 `root-manifest.json`（`attest.pub` / `ts.pub` / `exec-keys.json` 的 sha256+字节数，`epoch` 递增）；A 在**首次带外登记**时把 `root.pub` pin 到本地（`build/pinned-root.pub`，0444，跨轮持久化），之后每轮都只用这个 pin 验签清单并核对拿到的文件摘要——不信任「经 SSH 新拿到的文件」。B 轮换根密钥或清单被改写 → 验签失败，直到运维者显式重新 pin。
+**PKI 升级（M9）**：B 上生成自签**根 CA**（`ca.key` 0700 root，只在 B；`ca.crt` 公开），用 CA 给 `attest.key` / `ts.key` / `root.key` 签**叶子证书**（`CA:FALSE`、`digitalSignature`、`codeSigning`、有效期；`notBefore` 回拨 10 分钟以容忍两机时钟偏差），证书公钥必须等于对应 `.pub`；`root-manifest.json` 携带 `signer_cert` 与 `ca_cert_sha256` 并绑定到该 CA。A 在**首次带外登记**时 pin `root-ca.crt`（`build/pinned-root-ca.crt`，0444，跨轮持久化），之后校验：`openssl verify` 链校验（含有效期，可 `--at <epoch>` 测试过期）→ 证书公钥验签清单 → 摘要核对；attest/ts 公钥由叶子证书认证（`pki.mjs verify <cert> --ca <pin> --pub <pub>`）。
 **验证侧隔离**：B 上以 `unshare -n`（无网络命名空间）+ `setpriv --reuid=65534 --regid=65534`（nobody）+ 0444 只读 bundle 运行，bundle 只含验证侧组件与原始数据，不含任何 `.key` 或 `gateway/`、`sandbox/` 代码。
 
 ## 2. 文件
 
 | 文件 | 角色 |
 |---|---|
-| `scripts/test-cross-machine.mjs` | 本地驱动：身份校验、bundle 准备、SSH/SCP 编排、33 断言 |
-| `trustroot/root-manifest.mjs` | 根清单：`keygen` / `create`（root.key 签 attest.pub/ts.pub/exec-keys.json 摘要）/ `verify --root-pub`（pin 的根公钥验签 + 摘要核对） |
-| `scripts/cross-machine-remote.sh` | 远端信任根初始化、带外公钥注册、根清单刷新/轮换、远端签名、隔离验证与负例 |
+| `scripts/test-cross-machine.mjs` | 本地驱动：身份校验、bundle 准备、SSH/SCP 编排、41 断言 |
+| `trustroot/root-manifest.mjs` | 根清单：`keygen` / `create`（root.key 签 attest.pub/ts.pub/exec-keys.json 摘要，可携带 `signer_cert`）/ `verify --root-pub`（裸公钥 pin）/ `verify --root-ca [--at]`（PKI：证书链 + 有效期 + 摘要） |
+| `trustroot/pki.mjs` | X.509 PKI：`init-ca`（自签根 CA，notBefore 回拨 10 分钟）/ `issue`（给 attest/ts/root 密钥签叶子证书，校验证书公钥 == `.pub`）/ `verify`（`openssl verify` 链 + 有效期 + 公钥匹配） |
+| `scripts/cross-machine-remote.sh` | 远端信任根初始化、带外公钥注册、根清单刷新/轮换、CA 签发/轮换、远端签名、隔离验证与负例 |
 | `attestation/lib.mjs` | `attestationPayload` 排除 `trusted_timestamp`（与 sign/stamp 顺序解耦） |
 | `attestation/signing-oracle.mjs`、`trustroot/trusted-ts.mjs` | 支持 `--pub` 分目录信任根（私钥与公钥分目录存放） |
 
-## 3. 结果（33/33 断言）
+## 3. 结果（41/41 断言）
 
 | 断言 | 结果 |
 |---|---|
@@ -49,10 +52,19 @@
 | M8 根清单 + 根公钥带外 pin：`ROOT MANIFEST OK`（epoch + 3 摘要一致） | ✓ |
 | M8 负例：篡改清单 / 错误 pin（攻击者根）/ 注入 keyring 条目 / B 轮换根密钥 → 全部 BROKEN | ✓ 4/4 |
 | M8 恢复根密钥后 → 重新 `ROOT MANIFEST OK` | ✓ |
+| M9 根 CA 私钥只在 B（`ca.key` 在 B 私有目录；A 只有 0444 的 `pinned-root-ca.crt`） | ✓ |
+| M9 `attest.crt` / `ts.crt` / `root-leaf.crt` 链到 pin 的根 CA 且公钥 == 验签用 `.pub` | ✓ `CERT OK` ×3 |
+| M9 根清单 PKI 模式校验（证书链 + 有效期 + 摘要）→ `ROOT MANIFEST OK` | ✓ |
+| M9 负例：证书过期（`--at` 5 年后）→ 链/有效期 BROKEN | ✓ |
+| M9 负例：攻击者 CA（自签）→ CA 绑定不符 / 链失败 | ✓ |
+| M9 负例：篡改清单（PKI 模式）→ 证书公钥验签 INVALID | ✓ |
+| M9 负例：B 轮换根 CA（lume-root-ca-2）→ 新证书链被旧 pin 拒绝；恢复后重新 OK | ✓ |
 
 ## 4. 诚实口径
 
 - **已达成**：两台不同物理机、不同 OS 内核、不同 root/运维域；执行侧与验证侧私钥物理分离；带外公钥注册与轮换；远端无网络 + 非 root 隔离验证；远端 append-only 日志 + 只读 Evidence 存储。
-- **本轮强化**：B 的信任根文件不再「经 SSH 拿到即信任」——`root-manifest.json` 由 B 的根私钥签名，A 用**首次带外登记并持久化**的 `root.pub` 验签 + 核对摘要；清单被改写、注入 keyring 条目、错误 pin、根密钥轮换均被拒。
+- **本轮强化（M9）**：根 pin 从裸公钥（TOFU）升级为 **X.509 根 CA 证书链**——有效期窗口、证书公钥与 `.pub` 绑定、CA 轮换即失效；两机时钟偏差由 `notBefore` 回拨 10 分钟容忍（签发/校验仍按真实时间）。
+- **仍未达成（PKI）**：没有 CRL / OCSP 在线吊销（吊销靠重新签发 + 根 CA 轮换 + 重新 pin）；没有第三方 CA / 交叉签名；根 CA 证书 pin 仍是首次带外登记。
+- **上一轮强化**：B 的信任根文件不再「经 SSH 拿到即信任」——`root-manifest.json` 由 B 的根私钥签名，A 用**首次带外登记并持久化**的 `root.pub` 验签 + 核对摘要；清单被改写、注入 keyring 条目、错误 pin、根密钥轮换均被拒。
 - **仍未达成**：根公钥 pin 是**首次登记（TOFU）**——首次 pin 本身仍经 SSH 带外完成，无独立 PKI 证书链 / 硬件信任根 / HSM；跨机传输的真实性仍依赖 **SSH 主机/用户密钥**（非硬件信任根 / 独立 PKI / HSM）；远端隔离基于 **OS 命名空间**（`unshare -n` + nobody），不是硬件 TEE；B 的信任根私钥由同一运维者通过 SSH 管理，不引入独立第三方运维者。
 - **可复现**：在业务低峰运行 `make demo-cross-machine`（默认 `root@B_HOST`，可 `--remote user@host` 覆盖）；脚本只在 `/opt/lume-crossmachine` 下操作，不触碰已有容器与服务。
