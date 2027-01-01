@@ -25,7 +25,7 @@ const CRITERIA = [
   { id: "L5.5", title: "网关证据接入 TR-2 可信根存储（append-only 日志 + 只读存储 + 可信时间戳）", demo: "gateway-trustroot", script: "scripts/test-gateway-trustroot.mjs" },
   { id: "L5.6", title: "客户端会话日志 ↔ 网关观察交叉校验（打破同源自指）", demo: "client-log-crosscheck", script: "scripts/test-client-log-crosscheck.mjs" },
   { id: "L5.7", title: "官方 MCP SDK 路径（协议层由 SDK 承担，复用参考运行时）", demo: "mcp-sdk", script: "scripts/test-mcp-sdk.mjs" },
-  { id: "L5.8", title: "跨物理机器信任根分离（两台真实物理机；根清单 pin + X.509 根 CA 证书链 + CRL + OCSP）", demo: "cross-machine", script: "scripts/test-cross-machine.mjs" },
+  { id: "L5.8", title: "跨物理机器信任根分离（两台真实物理机；根清单 pin + X.509 根 CA 证书链 + CRL + OCSP + pin 指纹 enrollment）", demo: "cross-machine", script: "scripts/test-cross-machine.mjs" },
 ];
 
 const GAPS = [
