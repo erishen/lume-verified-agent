@@ -70,6 +70,8 @@ export function evaluate(ctx) -> { plugin, checks }
 | `domain-rules` | 领域规则（业务约束 + 类别聚合一致性） | 通用（业务约束由规格定义） |
 | `oracle-diff` | 独立预言机差分（独立数据源 + 独立实现重算） | 通用 |
 | `energy-trading` | **真实领域闭环**：新能源预测 MAE/RMSE + 交易 return/drawdown + 数据版本绑定 | **业务具体**（独立于框架） |
+| `autonomous-loop` | 自主闭环验收：独立读 CSV 过滤负值重算 mean | 通用（任务夹具） |
+| `python-oracle` | **跨语言独立 Oracle**：python3 独立实现读原始数据源重算指标（`evaluator/oracles/sales_oracle.py`），与证据输出比对 | 通用（第二任务夹具 `sales-analysis`） |
 
 ## 4.1 真实领域闭环（P2 动作 1-3，2026-12-31）
 

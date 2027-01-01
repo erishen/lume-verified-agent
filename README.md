@@ -669,6 +669,10 @@ attack log inside Evidence**:
 - **执行宿主管理域分离（容器化，2027-01-01）**：`make demo-exec-host-domain`——`execute` 拆到独立执行宿主容器
   （`lume-exechost`，私钥只挂载此容器），网关经 `--exec-host-url` HTTP 调用，执行宿主签名回执，网关从不持有私钥；
   验证侧外部 `--pub`（`/pubkey` 带外）`verify-receipt` → RECEIPT OK。见 `docs/trust-domain.md` §5。
+- **更广泛的独立 Oracle 验收（2027-01-01）**：`make demo-oracle-broadening`——第二任务夹具
+  （`data/raw/sales_with_returns.csv`，units 含退货负值 -30）+ 双 Oracle（`numeric-metrics` 范围约束 +
+  **跨语言 `python-oracle`** 用 python3 独立重算 `mean_units`）；`evaluator/acceptance-sales.json`
+  （spec_sha256 自哈希）+ `tasks.json` 注册 `sales-analysis`；篡改输出 / 篡改规格均 REJECT。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

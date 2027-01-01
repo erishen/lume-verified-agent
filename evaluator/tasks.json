@@ -9,6 +9,10 @@
     "autonomous-loop": {
       "criteria": "evaluator/acceptance-autonomous.json",
       "description": "Autonomous closed loop: OpenCode self-repairs after machine feedback, independent mean acceptance"
+    },
+    "sales-analysis": {
+      "criteria": "evaluator/acceptance-sales.json",
+      "description": "Second task fixture (sales with returns): multi-constraint acceptance + cross-language (python3) independent oracle"
     }
   }
 }
