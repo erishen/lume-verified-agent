@@ -1,0 +1,18 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "lume-gateway": {
+      "type": "local",
+      "command": [
+        "node", "gateway/mcp-tool-gateway.mjs",
+        "--session", "build/opencode-session.jsonl",
+        "--evidence", "evidence/opencode-loop.json",
+        "--program", "build/opencode-program.json",
+        "--verified-program", "build/opencode-program.json",
+        "--data", "build/opencode-data.json"
+      ],
+      "environment": {},
+      "enabled": true
+    }
+  }
+}

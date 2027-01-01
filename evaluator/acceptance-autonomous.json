@@ -1,0 +1,30 @@
+{
+  "criteria_id": "autonomous-loop-acceptance-v1",
+  "version": "1.0.0",
+  "source": "lume-verified-agent/evaluator/acceptance-autonomous.json (autonomous closed-loop acceptance: mean in [20,30] + independent non-negative recompute; tamper-evident via spec_sha256)",
+  "task": "autonomous closed loop: OpenCode self-repairs after machine feedback (negative-data REJECT) then delivers an accepted mean",
+  "plugins": [
+    {
+      "module": "numeric-metrics",
+      "config": {
+        "checks": [
+          {
+            "name": "mean",
+            "op": "range",
+            "min": 20,
+            "max": 30,
+            "why": "autonomous task: non-negative quantity mean in [20,30]"
+          }
+        ]
+      }
+    },
+    {
+      "module": "autonomous-loop",
+      "config": {
+        "data": "data/raw/inventory.csv",
+        "tolerance": 0.01
+      }
+    }
+  ],
+  "spec_sha256": "fbc2f08ce8e2c40bb19220bc95efa1c2809d3c653bd5b7114200e33c48b9a270"
+}

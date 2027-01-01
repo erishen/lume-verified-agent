@@ -5,6 +5,10 @@
     "analyze-sample": {
       "criteria": "evaluator/acceptance-plugins.json",
       "description": "Generic data-analysis acceptance: data shape + numeric metrics + domain rules + independent oracle"
+    },
+    "autonomous-loop": {
+      "criteria": "evaluator/acceptance-autonomous.json",
+      "description": "Autonomous closed loop: OpenCode self-repairs after machine feedback, independent mean acceptance"
     }
   }
 }

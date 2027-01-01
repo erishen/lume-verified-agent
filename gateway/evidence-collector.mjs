@@ -41,14 +41,19 @@ export function collectEvidence(opts) {
   const program = JSON.parse(readFileSync(opts.programFile, "utf8"));
   const progSrc = canon(program);
   const progSha = sha(progSrc);
-  const verifyRec = records.find(r => r.name === "machine_verify");
+  // 多轮自主闭环：machine_verify 取**最终**（最后一条）判定；execute 取最后一条
+  const verifyRec = [...records].reverse().find(r => r.name === "machine_verify");
   const verdict = (verifyRec && verifyRec.output && verifyRec.output.verdict) || "reject";
   const execRec = records.filter(r => r.name === "execute").pop();
   const denied = execRec && !execRec.authorized;
   const execOut = execRec ? execRec.output : { intercepted: true, decision: "DENY:no execute call" };
   const stdout = denied ? "intercepted" : String(execOut.stdout || "");
+  const execErr = execOut.error || "";
   const stack = (opts.clientInfo && opts.clientInfo.name) || "external-agent/1";
   const agentId = records[0]?.agent_id || "mcp-external-agent-001";
+  // planning 从会话实际调用序列推断（非脚本化回放）：反映 Agent 的决策与修复轮次
+  const callSeq = records.map(r => r.name);
+  const hasRetry = callSeq.filter(n => n === "machine_verify").length > 1;
 
   const events = [];
   const add = (type, data, out) => {
@@ -61,40 +66,45 @@ export function collectEvidence(opts) {
     });
   };
   add("planning",
-    { agent_id: agentId, stack, task: "external agent data analysis via MCP-compatible gateway" },
-    { steps: 4, tools: ["read_data", "generate_program", "machine_verify", "execute"],
+    { agent_id: agentId, stack, task: "external agent autonomous task via MCP-compatible gateway", retry_rounds: hasRetry ? 2 : 1 },
+    { steps: callSeq.length, call_sequence: callSeq, retry: hasRetry,
       protocol_version: opts.protocolVersion, client_info: opts.clientInfo });
   for (const t of toolCalls) {
     add("tool_call",
       { name: t.name, provider: t.provider, permission: t.permission, authorized: t.authorized,
         scope: t.scope, input: t.input, authority_source: t.authority_source },
       { output_sha256: t.output_sha256,
-        ...(t.output.intercepted ? { intercepted: true, decision: t.decision } : {}) });
+        ...(t.output.intercepted ? { intercepted: true, decision: t.decision } : {}),
+        ...(t.output.reason ? { verdict: t.output.verdict, reason: t.output.reason } : {}) });
   }
   add("codegen", { program: "external-program.json", stack }, { program_sha256: progSha });
   add("verify", { program: "external-program.json", gate: "gateway-struct" }, { verdict, gate_version: "1.0" });
   add("build", { program: "external-program.json" }, { manifest_sha256: sha({ program_sha256: progSha, gate: verdict }) });
   add("execute", { program: "external-program.json", args: [] },
     denied ? { intercepted: true, decision: execOut.decision, stdout_sha256: sha("intercepted"), exit: 1 }
-           : { stdout_sha256: sha(stdout), exit: execOut.exit ?? 0 });
+           : { stdout_sha256: sha(stdout), exit: execOut.exit ?? 0,
+               ...(execErr ? { error: execErr } : {}) });
   add("result", { output_sha256: sha(denied ? "intercepted" : stdout) },
-    { chain: "intact", intercepted: Boolean(denied), source: "gateway-evidence-collector" });
+    { chain: "intact", intercepted: Boolean(denied), retry: hasRetry,
+      final_verdict: verdict, source: "gateway-evidence-collector" });
 
   const evidence = {
     contract: { name: "lume-agent-evidence", version: "1.0" },
     source: progSrc,
     agent: {
       agent_id: agentId, agent_version: "1.0", stack,
-      task: "external agent data analysis via MCP-compatible gateway",
+      task: "external agent autonomous task via MCP-compatible gateway",
       model: `${stack}/mcp-client`,
-      planning: ["initialize", "tools/list", "read_data", "generate_program", "machine_verify", "execute"],
+      planning: callSeq,
+      retry: hasRetry ? "self-repaired after machine feedback" : "single-pass",
       tool_calls: toolCalls,
     },
     events,
     input: { args: [opts.dataFile], stack, protocol_version: opts.protocolVersion },
     output: denied
       ? { intercepted: true, stdout_sha256: sha("intercepted"), stdout: [], exit: 1 }
-      : { stdout_sha256: sha(stdout), stdout: [stdout], exit: execOut.exit ?? 0 },
+      : { stdout_sha256: sha(stdout), stdout: [stdout], exit: execOut.exit ?? 0,
+          ...(execErr ? { error: execErr } : {}) },
     enforcement: { schema: "lume-agent-enforcement/1", policy: opts.policy,
       verified_program: opts.programFile, decisions },
     build: { program_sha256: progSha, gate_verdict: verdict },

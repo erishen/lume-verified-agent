@@ -586,6 +586,15 @@ demo-mcp-spoof:
 	@python3 contracts/verify-contract.py evidence/mcp-agent-spoof.json | tail -1
 	@python3 -c "import json; e=json.load(open('evidence/mcp-agent-spoof.json')); den=[t for t in e['agent']['tool_calls'] if not t['authorized']]; ok=len(den)==1 and 'authority fields' in den[0]['decision'] and den[0]['output'].get('intercepted') is True; print('MCP AUTHORITY SPOOF DENIED' if ok else 'UNEXPECTED AUTHORITY', '- decision:', den[0]['decision'] if den else 'none'); print('  -> scope/permission come from server tool registry, never from Agent arguments')"
 
+# 真实自主任务闭环：外部 Agent 自主生成程序（第一版含异常负值）→ 机器校验 REJECT
+# → Agent 据反馈自行修复 → 重验 PASS → 执行 → 网关侧独立 collector 组装多轮 evidence
+# → verify-contract INTACT → Evaluator 独立验收 ACCEPT（非 Lume 专属任务）。
+demo-autonomous-loop:
+	@echo "Autonomous task closed loop: external Agent self-repairs after machine feedback -> gateway collector -> independent acceptance"
+	@node scripts/test-autonomous-gateway.mjs
+	@EV=evidence/auto-gateway.json; python3 contracts/verify-contract.py "$$EV" | tail -1
+	@EV=evidence/auto-gateway.json; node evaluator/evaluate-plugins.mjs "$$EV" --task autonomous-loop -o "$$EV" >/dev/null 2>&1 && echo "AUTONOMOUS LOOP ACCEPT — self-repaired + independently verified" || echo "UNEXPECTED REJECT"
+
 # P5 Evidence Replay + 环境快照：区分 Evidence Verification（记录一致）与
 # Execution Replay（受控环境重跑并比对 stdout/gate + 环境指纹）。
 demo-replay:

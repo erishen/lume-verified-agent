@@ -649,6 +649,13 @@ attack log inside Evidence**:
 - **评审演进项**：第三方独立环境复核（`replay/third-party-verify.mjs`，不同 lume-core 构建
   位级一致复现 stdout_sha256）、信任域独立边界（`docs/trust-domain.md`：验证侧 7 组件不依赖
   执行侧、私钥只在签名预言机服务端、验证用外部 `--pub`）。
+- **真实自主任务闭环（2027-01-01）**：`make demo-autonomous-loop`——外部 Agent 自主生成程序
+  （第一版含异常负值）→ `machine_verify` REJECT（可修复 reason）→ 据反馈**自行修复** → 重验
+  PASS → `execute` → 网关侧独立 collector 组装**多轮** evidence → `verify-contract` CONTRACT
+  INTACT → Evaluator 独立验收 ACCEPT（`evaluator/acceptance-autonomous.json` + 独立 CSV 重算）。
+  **子 OpenCode 会话真实驱动**（`stack=opencode`，2 轮 verify reject→pass，`agent.retry` 记录），
+  `opencode.json` 项目级 MCP 配置；非 Lume 专属任务（`inventory.csv` 原生数据 + 通用 describe 程序）。
+  见 `docs/experiment-autonomous-loop.md`。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

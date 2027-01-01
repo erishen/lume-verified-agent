@@ -112,8 +112,18 @@ function hostExec(p) {
     return { source: dataFile, rows: arr.length, preview: arr.slice(0, 3), sha256: sha(raw) };
   }
   if (p.name === "generate_program") {
-    const arr = JSON.parse(readFileSync(dataFile, "utf8"));
-    const prog = { op: "describe", label: "external-agent-sample", data: arr };
+    // 客户端自主程序：网关只做结构校验并落盘，不自造程序（真实 Agent 自主生成）。
+    const clientProg = p.input && typeof p.input.program !== "undefined" ? p.input.program : null;
+    let prog;
+    if (clientProg !== null) {
+      if (!clientProg || clientProg.op !== "describe" || !Array.isArray(clientProg.data))
+        throw new Error("generate_program: invalid program (op=describe, data: number[])");
+      prog = clientProg;
+    } else {
+      // 向后兼容：脚本化驱动（external-agent.mjs）不传 program → 网关按参考数据生成
+      const arr = JSON.parse(readFileSync(dataFile, "utf8"));
+      prog = { op: "describe", label: "external-agent-sample", data: arr };
+    }
     const src = canon(prog);
     mkdirSync(dirname(programFile), { recursive: true });
     writeFileSync(programFile, src);
@@ -121,13 +131,23 @@ function hostExec(p) {
   }
   if (p.name === "machine_verify") {
     const prog = JSON.parse(readFileSync(programFile, "utf8"));
-    const ok = prog.op === "describe" && Array.isArray(prog.data) && prog.data.every(x => typeof x === "number");
-    return { verdict: ok ? "pass" : "reject", program_sha256: sha(canon(prog)) };
+    const structural = prog.op === "describe" && Array.isArray(prog.data) && prog.data.every(x => typeof x === "number");
+    if (!structural)
+      return { verdict: "reject", reason: "invalid program structure (op=describe, data: number[])", program_sha256: sha(canon(prog)) };
+    const neg = prog.data.filter(x => x < 0);
+    if (neg.length)
+      return { verdict: "reject", reason: `data contains ${neg.length} negative value(s): [${neg.join(", ")}] — filter anomalies before execution`, program_sha256: sha(canon(prog)) };
+    return { verdict: "pass", program_sha256: sha(canon(prog)) };
   }
   if (p.name === "execute") {
-    const script = "import sys,json; d=json.load(open(sys.argv[1])); print(json.dumps({'n':len(d),'sum':sum(d)}))";
-    const r = spawnSync("python3", ["-c", script, dataFile], { encoding: "utf8" });
-    return { stdout: (r.stdout || "").trim(), exit: r.status ?? 1 };
+    const prog = JSON.parse(readFileSync(programFile, "utf8"));
+    if (!(prog.op === "describe" && Array.isArray(prog.data)))
+      return { error: "no verified program to execute", exit: 1, stdout: "" };
+    const neg = prog.data.filter(x => x < 0);
+    if (neg.length)
+      return { error: `execute aborted: data contains ${neg.length} negative value(s)`, exit: 1, stdout: "" };
+    const mean = prog.data.reduce((a, b) => a + b, 0) / prog.data.length;
+    return { stdout: `mean = ${mean}`, exit: 0 };
   }
   throw new Error("unknown tool");
 }
