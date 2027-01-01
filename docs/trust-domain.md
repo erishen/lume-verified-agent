@@ -32,7 +32,7 @@
 | 1. 签名预言机分离 | 私钥服务端（本地 HTTP，127.0.0.1） | 绑定远端地址/网络隔离（生产） |
 | 2. 执行宿主分离 | **2027-01-01 容器化执行宿主**（`lume-exechost`，私钥只在执行宿主，回执签名绑定；同宿主内核） | 独立物理机器 / WASI |
 | 3. 验证侧独立进程 | 独立 CLI（同管理域） | 独立机器/管理域（不同信任根） |
-| 4. 不可变存储 | evidence 本地文件 | append-only 存储 / 内容寻址归档（TR-2） |
+| 4. 不可变存储 | **2027-01-01 网关证据接入 TR-2**（`mcp-tool-gateway --trustroot`：append-only 日志 + 只读存储 + 可信时间戳；同宿主本地） | 跨机器不可变存储 / 内容寻址归档 |
 
 **诚实口径**：验证侧逻辑独立 + 私钥服务端 + 外部公钥已达成；**同宿主/同管理域**仍未消除（同机器、同用户、共享文件系统）。跨机器/跨管理域的信任根分离属后续演进。
 
@@ -97,3 +97,18 @@
 **结果（13/13 断言）**：K1 keyring init → `exec-host-key-1` active；K2 网关 key-1 签回执 → `--keyring` RECEIPT OK；K3 rotate → key-1 rotated / key-2 active；K4 旧回执（key-1）→ RECEIPT BROKEN（rotated 不受信）；K5 新回执（key-2）→ RECEIPT OK；K6 revoke key-2 → RECEIPT BROKEN；K7 未知 key_id → RECEIPT BROKEN；K8 `--pub` 模式向后兼容。
 
 **诚实口径**：keyring 文件在本地（带外信任根）；**跨机器分发/同步 keyring 仍是后续**（需真实多机/配置分发）。产物 `evidence/exec-key-rotation/result.json`，脚本 `scripts/test-exec-key-rotation.mjs`。
+
+## 7. 网关证据接入可信根存储（TR-2，2027-01-01，`make demo-gateway-trustroot`）
+
+主链（`run-verified.sh` `LUME_TRUSTROOT=1`）已接入 TR-2；网关证据此前只有本地文件。本轮把同一套可信根机制接到网关证据（`mcp-tool-gateway --trustroot`）：
+
+| 机制 | 说明 |
+|---|---|
+| **TR-2 标记** | `evidence.trustroot = { run_id, append_log: true, store: true }` → `verify-contract` TR-2 三字段校验通过 |
+| **append-only 事件日志** | `gateway/trustroot-apply.mjs` 调 `trustroot/append-log.mjs append`（哈希链，改写历史即断） |
+| **只读 Evidence 存储** | `trustroot/evidence-store.mjs write`（写一次 + `chmod 0444`） |
+| **可信时间戳** | `trustroot/trusted-ts.mjs stamp`（独立 TS 密钥签名，Agent 不可伪造） |
+
+**结果（10/10 断言）**：T1 网关 `--trustroot` 写证据 → `trustroot` 标记（run_id/append_log/store）；T2 `verify-contract` **CONTRACT INTACT**；T3 append-log verify → **APPEND-LOG INTACT**；T4 evidence-store verify → **INTACT**（0444 只读）；T5 trusted-ts verify `--pub` → **VALID**；T6 篡改 append-log 历史 → **APPEND-LOG BROKEN**；T7 篡改只读存储副本 → **evidence-store BROKEN**（sha256 mismatch）。
+
+**诚实口径**：存储仍在**同宿主本地**（`store/gw-evidence` + `build/gw-append-log.jsonl`）；**跨机器不可变存储 / 内容寻址归档仍是后续**。产物 `evidence/gateway-trustroot/result.json`，脚本 `scripts/test-gateway-trustroot.mjs`。

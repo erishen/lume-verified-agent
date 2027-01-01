@@ -676,6 +676,9 @@ attack log inside Evidence**:
 - **执行宿主密钥轮换/撤销（2027-01-01）**：`make demo-exec-key-rotation`——`trustroot/keyring.mjs` 扩展到
   `exec-host-key-*` 命名空间（active/rotated/revoked）；`verify-receipt --keyring` 只信任 active 密钥
   （rotated/revoked/unknown → RECEIPT BROKEN）；`--pub` 直接公钥模式保留。见 `docs/trust-domain.md` §6。
+- **网关证据接入可信根存储（TR-2，2027-01-01）**：`make demo-gateway-trustroot`——`mcp-tool-gateway --trustroot`
+  把网关证据接入 append-only 事件日志（哈希链）+ 只读 Evidence 存储（写一次 + 0444）+ 可信时间戳；
+  `verify-contract` CONTRACT INTACT（TR-2 字段），篡改日志/存储副本 → BROKEN。见 `docs/trust-domain.md` §7。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

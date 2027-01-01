@@ -59,7 +59,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-reject demo-tamper clean
+.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -619,6 +619,11 @@ demo-oracle-broadening:
 demo-exec-key-rotation:
 	@echo "Execution-host key rotation/revocation: out-of-band keyring (active/rotated/revoked) + verify-receipt --keyring"
 	@node scripts/test-exec-key-rotation.mjs
+
+# 网关证据接入可信根存储（TR-2）：append-only 事件日志 + 只读 Evidence 存储 + 可信时间戳。
+demo-gateway-trustroot:
+	@echo "Gateway evidence into trust-root storage (TR-2): append-only log + read-only store + trusted timestamp"
+	@node scripts/test-gateway-trustroot.mjs
 
 # P5 Evidence Replay + 环境快照：区分 Evidence Verification（记录一致）与
 # Execution Replay（受控环境重跑并比对 stdout/gate + 环境指纹）。

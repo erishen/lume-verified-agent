@@ -24,6 +24,7 @@ import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { collectEvidence } from "./evidence-collector.mjs";
 import { ensureExecKey, signExecutionReceipt } from "./execution-receipt.mjs";
+import { applyTrustroot } from "./trustroot-apply.mjs";
 
 const HERE = dirname(dirname(new URL(import.meta.url).pathname).replace(/^\/+/, "/"));
 const argv = process.argv.slice(2);
@@ -43,6 +44,10 @@ const execPubFile = resolve(HERE, arg("--exec-pub", "build/exec-host.pub"));
 // 未设置时退回本地执行宿主签名（向后兼容）。
 const execHostUrl = arg("--exec-host-url", "");
 const execKeyId = arg("--exec-key-id", "exec-host-key-1");
+// 可信根存储（TR-2）：网关证据同样接入 append-only 日志 + 只读存储 + 可信时间戳
+const trustrootEnabled = argv.includes("--trustroot");
+const trustrootLog = arg("--append-log", "build/gw-append-log.jsonl");
+const trustrootStore = arg("--store-dir", "store/gw-evidence");
 const schemaPath = resolve(HERE, "contracts", "tool-call.schema.json");
 const PROTOCOL_VERSION = "2025-03-26";
 const SCHEMA_ID = "lume-unified-tool-call/1";
@@ -314,6 +319,13 @@ function writeEvidence(reason) {
       evidenceFile,
     });
     process.stderr.write(`[gateway-collector] evidence written (${reason}): ${ev}\n`);
+    if (trustrootEnabled) {
+      const tr = applyTrustroot(ev, {
+        appendLog: resolve(HERE, trustrootLog),
+        storeDir: resolve(HERE, trustrootStore),
+      });
+      process.stderr.write(`[gateway-trustroot] append_log=${tr.append_log} store=${tr.store} trusted_ts=${tr.trusted_ts}\n`);
+    }
   } catch (e) {
     process.stderr.write(`[gateway-collector] failed (${reason}): ${e.message}\n`);
     process.exitCode = 1;
