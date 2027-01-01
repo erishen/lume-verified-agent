@@ -136,8 +136,8 @@
 | 物理机 | 域 | 密钥与信任根 | 隔离 |
 |---|---|---|---|
 | **A：本机 macOS（Darwin arm64）** | 执行侧 | `exec-host.key`（chmod 600，只在 A），签 execution.receipt | 网关 + 工具宿主 |
-| **B：腾讯云 `B_HOST`（Ubuntu x86_64）** | 独立验证侧 + 信任根 | `attest.key` / `ts.key`（0700 root，只在 B）+ `exec-keys.json`（带外注册 A 的 exec-host 公钥，active/rotated/revoked） | `unshare -n`（无网络）+ `setpriv --reuid=65534`（nobody）+ 0444 只读 verify-side bundle（无执行侧代码/无私钥） |
+| **B：腾讯云 `B_HOST`（Ubuntu x86_64）** | 独立验证侧 + 信任根 | `attest.key` / `ts.key` / `root.key`（0700 root，只在 B）+ `exec-keys.json`（带外注册 A 的 exec-host 公钥，active/rotated/revoked） | `unshare -n`（无网络）+ `setpriv --reuid=65534`（nobody）+ 0444 只读 verify-side bundle（无执行侧代码/无私钥） |
 
-**结果（26/26 断言）**：M1 物理机身份不同（hostname/kernel/machine-id）；M2 私钥分机持有；M3 带外公钥注册 active；M4 B 签 attestation + 可信时间戳；M5 B 隔离验证 CONTRACT INTACT / ATTESTATION OK / RECEIPT OK / VALID / ACCEPT / append-log / store；M6 篡改证据 → 全部 BROKEN；M7 keyring 轮换为攻击者密钥 → 旧回执 RECEIPT BROKEN。
+**结果（33/33 断言）**：M1 物理机身份不同（hostname/kernel/machine-id）；M2 私钥分机持有；M3 带外公钥注册 active；M4 B 签 attestation + 可信时间戳；M5 B 隔离验证 CONTRACT INTACT / ATTESTATION OK / RECEIPT OK / VALID / ACCEPT / append-log / store；M6 篡改证据 → 全部 BROKEN；M7 keyring 轮换为攻击者密钥 → 旧回执 RECEIPT BROKEN；**M8 根清单 pin**：B 的 `root.key` 签 `root-manifest.json`（attest.pub/ts.pub/exec-keys.json 摘要），A 用首次带外登记并持久化的 `root.pub` 验签 + 核对摘要，负例（篡改清单 / 错误 pin / 注入 keyring / B 轮换根密钥）全 BROKEN，恢复后重新 OK。
 
-**诚实口径**：两台不同物理机 / 内核 / root 域，执行侧与验证侧私钥物理分离；但跨机传输真实性仍依赖 SSH 主机/用户密钥（非独立 PKI / HSM），远端隔离是 OS 命名空间而非硬件 TEE。详见 `docs/cross-machine.md`，产物 `evidence/cross-machine/result.json`，脚本 `scripts/test-cross-machine.mjs` + `scripts/cross-machine-remote.sh`。
+**诚实口径**：两台不同物理机 / 内核 / root 域，执行侧与验证侧私钥物理分离；B 的信任根文件由根清单签名、A 以带外 pin 的根公钥验签；但根公钥 pin 是首次登记（TOFU），跨机传输真实性仍依赖 SSH 主机/用户密钥（非独立 PKI / HSM），远端隔离是 OS 命名空间而非硬件 TEE。详见 `docs/cross-machine.md`，产物 `evidence/cross-machine/result.json`，脚本 `scripts/test-cross-machine.mjs` + `scripts/cross-machine-remote.sh`。

@@ -7,8 +7,9 @@
 
 ```
 [物理机 A：本机 macOS / 执行侧]                    [物理机 B：腾讯云 Ubuntu / 独立验证侧 + 信任根]
-  exec-host.key（chmod 600，只在 A）                 attest.key + ts.key（0700 root，只在 B）
-  网关 + 工具宿主 → evidence + execution.receipt      exec-keys.json（带外注册 A 的公钥，active/rotated/revoked）
+  exec-host.key（chmod 600，只在 A）                 attest.key + ts.key + root.key（0700 root，只在 B）
+  pinned-root.pub（带外登记一次，持久化）            exec-keys.json（带外注册 A 的公钥，active/rotated/revoked）
+  网关 + 工具宿主 → evidence + execution.receipt      root-manifest.json（root.key 签的摘要清单）
                     │                                        ▲
                     └─ evidence / exec-host.pub ──SSH/SCP───┘（带外公钥与证据分开发送）
                                                            │
@@ -21,18 +22,20 @@
 
 **私钥切分**：执行宿主私钥从不出 A；attestation 与可信时间戳私钥从不出 B。
 **带外信任根**：A 的 `exec-host.pub` 单独传输并在 B 的 keyring 注册为 active；B 的 `attest.pub`/`ts.pub` 留在 B 验证侧目录。
+**根清单 pin（M8）**：B 用 `root.key` 签 `root-manifest.json`（`attest.pub` / `ts.pub` / `exec-keys.json` 的 sha256+字节数，`epoch` 递增）；A 在**首次带外登记**时把 `root.pub` pin 到本地（`build/pinned-root.pub`，0444，跨轮持久化），之后每轮都只用这个 pin 验签清单并核对拿到的文件摘要——不信任「经 SSH 新拿到的文件」。B 轮换根密钥或清单被改写 → 验签失败，直到运维者显式重新 pin。
 **验证侧隔离**：B 上以 `unshare -n`（无网络命名空间）+ `setpriv --reuid=65534 --regid=65534`（nobody）+ 0444 只读 bundle 运行，bundle 只含验证侧组件与原始数据，不含任何 `.key` 或 `gateway/`、`sandbox/` 代码。
 
 ## 2. 文件
 
 | 文件 | 角色 |
 |---|---|
-| `scripts/test-cross-machine.mjs` | 本地驱动：身份校验、bundle 准备、SSH/SCP 编排、26 断言 |
-| `scripts/cross-machine-remote.sh` | 远端信任根初始化、带外公钥注册、远端签名、隔离验证与负例 |
+| `scripts/test-cross-machine.mjs` | 本地驱动：身份校验、bundle 准备、SSH/SCP 编排、33 断言 |
+| `trustroot/root-manifest.mjs` | 根清单：`keygen` / `create`（root.key 签 attest.pub/ts.pub/exec-keys.json 摘要）/ `verify --root-pub`（pin 的根公钥验签 + 摘要核对） |
+| `scripts/cross-machine-remote.sh` | 远端信任根初始化、带外公钥注册、根清单刷新/轮换、远端签名、隔离验证与负例 |
 | `attestation/lib.mjs` | `attestationPayload` 排除 `trusted_timestamp`（与 sign/stamp 顺序解耦） |
 | `attestation/signing-oracle.mjs`、`trustroot/trusted-ts.mjs` | 支持 `--pub` 分目录信任根（私钥与公钥分目录存放） |
 
-## 3. 结果（26/26 断言）
+## 3. 结果（33/33 断言）
 
 | 断言 | 结果 |
 |---|---|
@@ -43,9 +46,13 @@
 | M5 B 隔离验证：CONTRACT INTACT / ATTESTATION OK / RECEIPT OK / VALID / ACCEPT / append-log / store | ✓ `UID=65534 NET=net:[...]` |
 | M6 篡改证据 → 契约 / 验签 / 回执 / 时间戳全部 BROKEN | ✓ |
 | M7 keyring 轮换为攻击者密钥 → 旧回执 RECEIPT BROKEN（rotated 不受信） | ✓ |
+| M8 根清单 + 根公钥带外 pin：`ROOT MANIFEST OK`（epoch + 3 摘要一致） | ✓ |
+| M8 负例：篡改清单 / 错误 pin（攻击者根）/ 注入 keyring 条目 / B 轮换根密钥 → 全部 BROKEN | ✓ 4/4 |
+| M8 恢复根密钥后 → 重新 `ROOT MANIFEST OK` | ✓ |
 
 ## 4. 诚实口径
 
 - **已达成**：两台不同物理机、不同 OS 内核、不同 root/运维域；执行侧与验证侧私钥物理分离；带外公钥注册与轮换；远端无网络 + 非 root 隔离验证；远端 append-only 日志 + 只读 Evidence 存储。
-- **仍未达成**：跨机传输的真实性仍依赖 **SSH 主机/用户密钥**（非硬件信任根 / 独立 PKI / HSM）；远端隔离基于 **OS 命名空间**（`unshare -n` + nobody），不是硬件 TEE；B 的信任根私钥由同一运维者通过 SSH 管理，不引入独立第三方运维者。
+- **本轮强化**：B 的信任根文件不再「经 SSH 拿到即信任」——`root-manifest.json` 由 B 的根私钥签名，A 用**首次带外登记并持久化**的 `root.pub` 验签 + 核对摘要；清单被改写、注入 keyring 条目、错误 pin、根密钥轮换均被拒。
+- **仍未达成**：根公钥 pin 是**首次登记（TOFU）**——首次 pin 本身仍经 SSH 带外完成，无独立 PKI 证书链 / 硬件信任根 / HSM；跨机传输的真实性仍依赖 **SSH 主机/用户密钥**（非硬件信任根 / 独立 PKI / HSM）；远端隔离基于 **OS 命名空间**（`unshare -n` + nobody），不是硬件 TEE；B 的信任根私钥由同一运维者通过 SSH 管理，不引入独立第三方运维者。
 - **可复现**：在业务低峰运行 `make demo-cross-machine`（默认 `root@B_HOST`，可 `--remote user@host` 覆盖）；脚本只在 `/opt/lume-crossmachine` 下操作，不触碰已有容器与服务。

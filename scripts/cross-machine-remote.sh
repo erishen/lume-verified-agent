@@ -27,10 +27,46 @@ case "$CMD" in
     chmod 444 "$PUB/attest.pub" "$PUB/ts.pub"
     [ -f "$PUB/exec-keys.json" ] || echo '{"keys":{}}' > "$PUB/exec-keys.json"
     chmod 444 "$PUB/exec-keys.json"
+    # 根密钥（root.key，0700 root，只在 B）：签 root-manifest.json，执行侧 pin 其公钥 root.pub
+    [ -f "$PRIV/root.key" ] || node "$BUNDLE/trustroot/root-manifest.mjs" keygen -k "$PRIV/root.key" -p "$PUB/root.pub"
+    chmod 600 "$PRIV/root.key"
+    chmod 444 "$PUB/root.pub"
     # 每轮实验清理上一轮的 evidence / append-log / read-only store（信任根密钥保留）
     rm -f "$RUN/evidence.json" "$RUN/evidence-tampered.json" "$RUN/evaluated.json" "$LOG"
     rm -rf "$STORE"/*
+    # 根清单：对 attest.pub / ts.pub / exec-keys.json 的 sha256 清单做根签名
+    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
+    chmod 444 "$PUB/root-manifest.json"
     echo "MARK_INIT: $(hostname) $(cat /etc/machine-id)"
+    ;;
+  refresh-manifest)
+    # 根清单刷新（keyring 变更后）：由根私钥重新签名，epoch 递增
+    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
+    chmod 444 "$PUB/root-manifest.json"
+    echo "MARK_MANIFEST: refreshed"
+    ;;
+  root-pub)
+    cat "$PUB/root.pub"
+    ;;
+  root-manifest)
+    cat "$PUB/root-manifest.json"
+    ;;
+  rotate-root-key)
+    # 负例：轮换 B 的根密钥（旧根密钥备份为 root.key.bak，重新生成 root.pub + root-manifest）
+    cp -p "$PRIV/root.key" "$PRIV/root.key.bak"
+    node "$BUNDLE/trustroot/root-manifest.mjs" keygen -k "$PRIV/root.key" -p "$PUB/root.pub" >/dev/null
+    chmod 600 "$PRIV/root.key"; chmod 444 "$PUB/root.pub"
+    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-2 >/dev/null
+    chmod 444 "$PUB/root-manifest.json"
+    echo "MARK_ROOT_ROTATED: root-key-2"
+    ;;
+  restore-root-key)
+    # 恢复轮换前的根密钥与根清单
+    mv -f "$PRIV/root.key.bak" "$PRIV/root.key"
+    chmod 600 "$PRIV/root.key"
+    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
+    chmod 444 "$PUB/root-manifest.json"
+    echo "MARK_ROOT_RESTORED: root-key-1"
     ;;
   register-exec-pub)
     # 带外注册执行侧公钥：公钥由执行侧物理机经 SSH/SCP 单独传输（私钥从不离开执行侧）
@@ -47,6 +83,9 @@ case "$CMD" in
       fs.writeFileSync(f,JSON.stringify(k,null,2)); fs.chmodSync(f,0o444);
       console.log("MARK_REGISTER:",id,"active");
     ' "$PUB" "$KEYID" "$PUBFILE"
+    # keyring 变更 → 根清单重新签名（epoch 递增）
+    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
+    chmod 444 "$PUB/root-manifest.json"
     ;;
   sign)
     # 验证侧信任根私钥签 attestation + 可信时间戳；执行侧从不接触这些私钥
@@ -114,9 +153,11 @@ case "$CMD" in
     ;;
   reset-exec-keys)
     chmod 644 "$PUB/exec-keys.json"; echo '{"keys":{}}' > "$PUB/exec-keys.json"; chmod 444 "$PUB/exec-keys.json"
+    node "$BUNDLE/trustroot/root-manifest.mjs" create --dir "$PUB" --key "$PRIV/root.key" --key-id root-key-1 >/dev/null
+    chmod 444 "$PUB/root-manifest.json"
     ;;
   *)
-    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys" >&2
+    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys|refresh-manifest|root-pub|root-manifest|rotate-root-key|restore-root-key" >&2
     exit 2
     ;;
 esac

@@ -19,12 +19,15 @@
  *   M5 远端隔离验证：CONTRACT INTACT / ATTESTATION OK / RECEIPT OK / VALID / ACCEPT / append-log / store
  *   M6 负例：篡改 evidence → 契约/验签/回执/时间戳全部 BROKEN
  *   M7 负例：keyring 轮换后旧回执 → RECEIPT BROKEN
+ *   M8 根清单 + 根公钥带外 pin：B 的 root.key 签 root-manifest.json（attest.pub / ts.pub /
+ *      exec-keys.json 摘要）；A 首次带外 pin root.pub 并持久化，之后每次校验清单必须用
+ *      pin 的根公钥验签 + 核对摘要；负例：篡改清单 / 错误 pin / 篡改 keyring / 轮换根密钥 → BROKEN
  *
  * 用法: node scripts/test-cross-machine.mjs [--remote root@B_HOST]
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
-import { readFileSync, writeFileSync, mkdirSync, rmSync, copyFileSync, chmodSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync, copyFileSync, chmodSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const HERE = resolve(dirname(new URL(import.meta.url).pathname), "..");
@@ -39,6 +42,7 @@ function assert(name, cond, detail = "") {
   if (cond) { pass++; console.log(`  ✓ ${name}`); }
   else { fail++; console.log(`  ✗ ${name}${detail ? " — " + detail : ""}`); }
 }
+const statPinMode = (f) => { const r = spawnSync("stat", ["-f", "%Lp", f], { encoding: "utf8" }); return (r.stdout || "").trim(); };
 const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { encoding: "utf8", cwd: HERE, ...opts });
   return { status: r.status, out: (r.stdout || "") + (r.stderr || "") };
@@ -72,6 +76,7 @@ const VERIFY_FILES = [
   "evaluator/evaluate-plugins.mjs", "evaluator/tasks.json", "evaluator/acceptance-autonomous.json",
   "evaluator/plugins/numeric-metrics.mjs", "evaluator/plugins/autonomous-loop.mjs",
   "trustroot/append-log.mjs", "trustroot/evidence-store.mjs", "trustroot/trusted-ts.mjs", "trustroot/keyring.mjs",
+  "trustroot/root-manifest.mjs",
   "data/raw/inventory.csv",
 ];
 for (const f of VERIFY_FILES) {
@@ -212,6 +217,73 @@ assert("M7 keyring rotated to attacker key → old execution receipt RECEIPT BRO
 scp(localPub, "/tmp/lume-exec-host.pub");
 ssh(`${REMOTE_BASE}/remote.sh register-exec-pub /tmp/lume-exec-host.pub exec-host-key-3 && rm -f /tmp/lume-exec-host.pub`);
 
+// ── M8: 根清单 + 根公钥带外 pin ──
+// pin 持久化在 build/pinned-root.pub（不在每轮清空的 WORK 目录里）：首次带外登记一次，
+// 之后每轮都用同一 pin 验证 B 的 root-manifest.json —— 不信任「经 SSH 新拿到的文件」。
+const PIN_FILE = join(HERE, "build", "pinned-root.pub");
+const pinExisted = existsSync(PIN_FILE);
+if (!pinExisted) {
+  const rp = ssh(`${REMOTE_BASE}/remote.sh root-pub`);
+  writeFileSync(PIN_FILE, rp.out.trim() + "\n");
+  chmodSync(PIN_FILE, 0o444);
+}
+const fetched = join(WORK, "root-fetch");
+mkdirSync(fetched, { recursive: true });
+for (const f of ["root-manifest.json", "attest.pub", "ts.pub", "exec-keys.json"]) {
+  run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
+}
+const mfPath = join(fetched, "root-manifest.json");
+const remotePrivBefore = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
+assert("M8 root keypair lives only on B (root.key in B private dir; A holds only the pinned root.pub)",
+  /root\.key/.test(remotePrivBefore.out) && !existsSync(join(WORK, "root.key")) &&
+  /BEGIN PUBLIC KEY/.test(readFileSync(PIN_FILE, "utf8")) && (process.platform === "win32" || (statPinMode(PIN_FILE) === "444")),
+  `pinExisted=${pinExisted} priv=${remotePrivBefore.out.trim()}`);
+
+const rv = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-pub", PIN_FILE, "--dir", fetched]);
+assert("M8 root manifest verified against pinned root key + artifact digests match (attest.pub / ts.pub / exec-keys.json)",
+  rv.status === 0 && rv.out.includes("ROOT MANIFEST OK") && /epoch=\d+/.test(rv.out), rv.out.trim());
+
+// M8 负例 1：篡改清单（改 attest.pub 摘要）→ 签名 INVALID
+const tamperedMf = JSON.parse(readFileSync(mfPath, "utf8"));
+tamperedMf.artifacts.attest_pub.sha256 = "0".repeat(64);
+const tamperedMfPath = join(WORK, "root-manifest-tampered.json");
+writeFileSync(tamperedMfPath, JSON.stringify(tamperedMf, null, 2));
+const rvTampered = run("node", ["trustroot/root-manifest.mjs", "verify", tamperedMfPath, "--root-pub", PIN_FILE, "--dir", fetched]);
+assert("M8 negative: tampered root manifest → ROOT MANIFEST BROKEN (signature INVALID)",
+  rvTampered.status !== 0 && /ROOT MANIFEST BROKEN/.test(rvTampered.out) && /signature INVALID/.test(rvTampered.out), rvTampered.out.trim());
+
+// M8 负例 2：错误 pin（攻击者根公钥）→ 签名 INVALID
+const attackerRootPub = join(WORK, "attacker-root.pub");
+run("node", ["trustroot/root-manifest.mjs", "keygen", "-k", join(WORK, "attacker-root.key"), "-p", attackerRootPub]);
+const rvWrongPin = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-pub", attackerRootPub, "--dir", fetched]);
+assert("M8 negative: wrong pinned root key (attacker root) → ROOT MANIFEST BROKEN",
+  rvWrongPin.status !== 0 && /signature INVALID/.test(rvWrongPin.out), rvWrongPin.out.trim());
+
+// M8 负例 3：篡改 keyring 文件（与清单摘要不符）→ BROKEN
+const tamperedDir = join(WORK, "root-fetch-tampered");
+mkdirSync(tamperedDir, { recursive: true });
+for (const f of ["attest.pub", "ts.pub", "root-manifest.json"]) copyFileSync(join(fetched, f), join(tamperedDir, f));
+const kr = JSON.parse(readFileSync(join(fetched, "exec-keys.json"), "utf8"));
+kr.keys["attacker-key"] = { status: "active", public_key: "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n", created_at: new Date().toISOString() };
+writeFileSync(join(tamperedDir, "exec-keys.json"), JSON.stringify(kr, null, 2));
+const rvTamperedKr = run("node", ["trustroot/root-manifest.mjs", "verify", join(tamperedDir, "root-manifest.json"), "--root-pub", PIN_FILE, "--dir", tamperedDir]);
+assert("M8 negative: injected keyring entry → artifact exec_keyring sha256/bytes mismatch",
+  rvTamperedKr.status !== 0 && /artifact exec_keyring sha256\/bytes mismatch/.test(rvTamperedKr.out), rvTamperedKr.out.trim());
+
+// M8 负例 4：B 轮换根密钥（root-key-2）→ 新清单不再被旧 pin 接受；恢复后重新 OK
+const rotRoot = ssh(`${REMOTE_BASE}/remote.sh rotate-root-key`);
+const newMfPath = join(WORK, "root-manifest-root2.json");
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, newMfPath]);
+const rvRotated = run("node", ["trustroot/root-manifest.mjs", "verify", newMfPath, "--root-pub", PIN_FILE]);
+assert("M8 negative: B rotated root key → new manifest rejected by the old pinned root key",
+  rotRoot.status === 0 && rotRoot.out.includes("MARK_ROOT_ROTATED: root-key-2") &&
+  rvRotated.status !== 0 && /signature INVALID/.test(rvRotated.out), rvRotated.out.trim());
+ssh(`${REMOTE_BASE}/remote.sh restore-root-key`);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, mfPath]);
+const rvRestored = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-pub", PIN_FILE, "--dir", fetched]);
+assert("M8 root key restored → manifest verifies against the pinned root key again",
+  rvRestored.status === 0 && /ROOT MANIFEST OK/.test(rvRestored.out), rvRestored.out.trim());
+
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
 const remotePrivList = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
@@ -225,7 +297,7 @@ const result = {
   machines: {
     execution_side: { host: localHost, kernel: localKernel, holds: ["exec-host private key (chmod 600, never leaves A)", "gateway / tool host"] },
     verification_side: { host: remoteHost, kernel: remoteKernel, machine_id: remoteMachineId,
-      holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "exec-host keyring (out-of-band registered public key)"],
+      holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "root-manifest signing key (0700 root, never leaves B)", "exec-host keyring (out-of-band registered public key)"],
       isolation: "unshare -n (no network) + setpriv --reuid=65534 (nobody) + read-only verify-side bundle (no execution-side code, no private keys)" },
   },
   checks: {
@@ -241,8 +313,13 @@ const result = {
     immutable_store: vOut.includes("MARK_APPENDLOG OK") && vOut.includes("MARK_STORE OK"),
     tamper_rejected: neg.out.includes("MARK_NEG_CONTRACT OK") && neg.out.includes("MARK_NEG_ATTESTATION OK") && neg.out.includes("MARK_NEG_RECEIPT OK"),
     keyring_rotation_rejected: rot.status === 0 && /RECEIPT BROKEN/.test(rot.out),
+    root_manifest_pinned: rv.status === 0 && rv.out.includes("ROOT MANIFEST OK"),
+    root_manifest_tamper_rejected: rvTampered.status !== 0 && /signature INVALID/.test(rvTampered.out),
+    root_manifest_wrong_pin_rejected: rvWrongPin.status !== 0 && /signature INVALID/.test(rvWrongPin.out),
+    root_manifest_artifact_mismatch_rejected: rvTamperedKr.status !== 0 && /sha256\/bytes mismatch/.test(rvTamperedKr.out),
+    root_key_rotation_rejected_by_pin: rotRoot.status === 0 && rvRotated.status !== 0 && /signature INVALID/.test(rvRotated.out),
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP, and B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));
