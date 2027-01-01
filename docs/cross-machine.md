@@ -12,6 +12,7 @@
   网关 + 工具宿主 → evidence + execution.receipt      root-manifest.json（root.key 签，携带 signer_cert）
                                                     root-ca.crt + 叶子证书 attest.crt / ts.crt / root-leaf.crt
                                                     root-ca.crl（CA 签的吊销列表，摘要入清单）
+                                                    ocsp 响应器（127.0.0.1:18080，仅 SSH 隧道可达）
                     │                                        ▲
                     └─ evidence / exec-host.pub ──SSH/SCP───┘（带外公钥与证据分开发送）
                                                            │
@@ -27,20 +28,22 @@
 **根清单 pin（M8）**：B 用 `root.key` 签 `root-manifest.json`（`attest.pub` / `ts.pub` / `exec-keys.json` 的 sha256+字节数，`epoch` 递增）；A 在**首次带外登记**时把 `root.pub` pin 到本地（`build/pinned-root.pub`，0444，跨轮持久化），之后每轮都只用这个 pin 验签清单并核对拿到的文件摘要——不信任「经 SSH 新拿到的文件」。B 轮换根密钥或清单被改写 → 验签失败，直到运维者显式重新 pin。
 **PKI 升级（M9）**：B 上生成自签**根 CA**（`ca.key` 0700 root，只在 B；`ca.crt` 公开），用 CA 给 `attest.key` / `ts.key` / `root.key` 签**叶子证书**（`CA:FALSE`、`digitalSignature`、`codeSigning`、有效期；`notBefore` 回拨 10 分钟以容忍两机时钟偏差），证书公钥必须等于对应 `.pub`；`root-manifest.json` 携带 `signer_cert` 与 `ca_cert_sha256` 并绑定到该 CA。A 在**首次带外登记**时 pin `root-ca.crt`（`build/pinned-root-ca.crt`，0444，跨轮持久化），之后校验：`openssl verify` 链校验（含有效期，可 `--at <epoch>` 测试过期）→ 证书公钥验签清单 → 摘要核对；attest/ts 公钥由叶子证书认证（`pki.mjs verify <cert> --ca <pin> --pub <pub>`）。
 **CRL 吊销（M10）**：CA 维护持久化数据库（`$PRIV/ca-db`：`index.txt` / `serial` / `crlnumber` / `openssl.cnf`），`pki.mjs revoke` 记录吊销并 `gen-crl` 签发 `root-ca.crl`（CA 签名；`lastUpdate` 回拨 10 分钟容忍两机时钟偏差），其摘要纳入根清单 `artifacts.ca_crl`。验证侧 `openssl verify -CRLfile -crl_check` 拒绝被吊销叶子证书：吊销 `attest.crt` → `CERT BROKEN (certificate revoked)`；攻击者签的 CRL → BROKEN；旧 CRL 与新清单 → `artifact ca_crl sha256/bytes mismatch`；重新签发 `attest.crt`（新序列号）→ 重新 OK。
+**OCSP 在线吊销（M11）**：B 上 `trustroot/ocsp.mjs serve` 监听 `127.0.0.1:18080`（不对外暴露），对 `POST /` 的 DER OCSP 请求用 `openssl ocsp -index <ca-db>/index.txt -CA <ca.crt> -rsigner <ca.crt> -rkey <ca.key>` 生成 **CA 签名**响应（带 nonce，`-ndays 1`）；A 通过 SSH 隧道（`ssh -N -L`）访问，`ocsp.mjs check <cert> --ca <pin CA> --url http://127.0.0.1:<port>` 用 pin 的根 CA 校验响应签名 → `OCSP GOOD` / `OCSP REVOKED`（吊销后**即时**生效，无需重拉 CRL）。
 **验证侧隔离**：B 上以 `unshare -n`（无网络命名空间）+ `setpriv --reuid=65534 --regid=65534`（nobody）+ 0444 只读 bundle 运行，bundle 只含验证侧组件与原始数据，不含任何 `.key` 或 `gateway/`、`sandbox/` 代码。
 
 ## 2. 文件
 
 | 文件 | 角色 |
 |---|---|
-| `scripts/test-cross-machine.mjs` | 本地驱动：身份校验、bundle 准备、SSH/SCP 编排、46 断言 |
+| `scripts/test-cross-machine.mjs` | 本地驱动：身份校验、bundle 准备、SSH/SCP 编排、51 断言 |
 | `trustroot/root-manifest.mjs` | 根清单：`keygen` / `create`（root.key 签 attest.pub/ts.pub/exec-keys.json 摘要，可携带 `signer_cert`）/ `verify --root-pub`（裸公钥 pin）/ `verify --root-ca [--at]`（PKI：证书链 + 有效期 + 摘要） |
+| `trustroot/ocsp.mjs` | OCSP 响应器（`serve`：127.0.0.1，CA 签响应）与查询端（`check --ca --url`：验响应签名 → GOOD / REVOKED） |
 | `trustroot/pki.mjs` | X.509 PKI：`init-ca`（自签根 CA，notBefore 回拨 10 分钟）/ `init-db`（持久化 CA 数据库）/ `issue`（给 attest/ts/root 密钥签叶子证书，校验证书公钥 == `.pub`）/ `revoke` / `gen-crl`（CRL，lastUpdate 回拨 10 分钟）/ `verify --crl`（链 + 有效期 + CRL 吊销 + 公钥匹配） |
-| `scripts/cross-machine-remote.sh` | 远端信任根初始化、带外公钥注册、根清单刷新/轮换、CA 签发/轮换/吊销、CRL 签发、远端签名、隔离验证与负例 |
+| `scripts/cross-machine-remote.sh` | 远端信任根初始化、带外公钥注册、根清单刷新/轮换、CA 签发/轮换/吊销、CRL 签发、OCSP 响应器启停、远端签名、隔离验证与负例 |
 | `attestation/lib.mjs` | `attestationPayload` 排除 `trusted_timestamp`（与 sign/stamp 顺序解耦） |
 | `attestation/signing-oracle.mjs`、`trustroot/trusted-ts.mjs` | 支持 `--pub` 分目录信任根（私钥与公钥分目录存放） |
 
-## 3. 结果（46/46 断言）
+## 3. 结果（51/51 断言）
 
 | 断言 | 结果 |
 |---|---|
@@ -66,13 +69,19 @@
 | M10 负例：吊销 `attest.crt` → `CERT BROKEN (certificate revoked)`；旧 CRL 对新清单 → `artifact ca_crl mismatch` | ✓ |
 | M10 负例：攻击者签的 CRL → 验证失败 | ✓ |
 | M10 重新签发 `attest.crt`（新序列号，不在 CRL）→ `CERT OK` + 根清单 PKI 校验 OK | ✓ |
+| M11 B 上 OCSP 响应器（仅 127.0.0.1）启动，A 经 SSH 隧道可达 | ✓ |
+| M11 当前 `attest.crt` → `OCSP GOOD`（响应签名经 pin 根 CA 校验） | ✓ |
+| M11 负例：吊销后即时 `OCSP REVOKED`（在线状态，无需重拉 CRL） | ✓ |
+| M11 负例：攻击者 CA 作 issuer → `OCSP CHECK FAILED` | ✓ |
+| M11 重新签发 → `OCSP GOOD` | ✓ |
 
 ## 4. 诚实口径
 
 - **已达成**：两台不同物理机、不同 OS 内核、不同 root/运维域；执行侧与验证侧私钥物理分离；带外公钥注册与轮换；远端无网络 + 非 root 隔离验证；远端 append-only 日志 + 只读 Evidence 存储。
 - **本轮强化（M9）**：根 pin 从裸公钥（TOFU）升级为 **X.509 根 CA 证书链**——有效期窗口、证书公钥与 `.pub` 绑定、CA 轮换即失效；两机时钟偏差由 `notBefore` 回拨 10 分钟容忍（签发/校验仍按真实时间）。
 - **本轮强化（M10）**：CA 数据库 + CRL 吊销——`revoke` 记录吊销、`gen-crl` 签发 CA 签名 CRL（摘要入根清单），验证侧 `-crl_check` 拒绝被吊销叶子证书；攻击者 CRL / 旧 CRL 均被拒。
-- **仍未达成（PKI）**：没有**在线 OCSP 响应器**（吊销状态随 CRL 文件带外分发）；没有第三方 CA / 交叉签名；根 CA 证书 pin 仍是首次带外登记。
+- **本轮强化（M11）**：OCSP 式在线吊销——B 上响应器（仅 127.0.0.1，经 SSH 隧道）用同一 CA 数据库生成 CA 签名响应，A 以 pin 的根 CA 校验响应签名，吊销即时生效。
+- **仍未达成（PKI）**：无公网 OCSP 端点（无 TLS 终止 / OCSP stapling）；无第三方 CA / 交叉签名；根 CA 证书 pin 仍是首次带外登记。
 - **上一轮强化**：B 的信任根文件不再「经 SSH 拿到即信任」——`root-manifest.json` 由 B 的根私钥签名，A 用**首次带外登记并持久化**的 `root.pub` 验签 + 核对摘要；清单被改写、注入 keyring 条目、错误 pin、根密钥轮换均被拒。
 - **仍未达成**：根公钥 pin 是**首次登记（TOFU）**——首次 pin 本身仍经 SSH 带外完成，无独立 PKI 证书链 / 硬件信任根 / HSM；跨机传输的真实性仍依赖 **SSH 主机/用户密钥**（非硬件信任根 / 独立 PKI / HSM）；远端隔离基于 **OS 命名空间**（`unshare -n` + nobody），不是硬件 TEE；B 的信任根私钥由同一运维者通过 SSH 管理，不引入独立第三方运维者。
 - **可复现**：在业务低峰运行 `make demo-cross-machine`（默认 `root@B_HOST`，可 `--remote user@host` 覆盖）；脚本只在 `/opt/lume-crossmachine` 下操作，不触碰已有容器与服务。

@@ -30,10 +30,13 @@
  *      （CA 签名，纳入根清单摘要）；验证侧 `openssl verify -CRLfile -crl_check` 拒绝被吊销叶子证书；
  *      负例：吊销 attest.crt → 证书验证 BROKEN（revoked）；攻击者签的 CRL → BROKEN；过期 CRL 与清单
  *      摘要不符 → BROKEN；重新签发 attest.crt（新序列号）→ 重新 OK
+ *   M11 OCSP 在线吊销：B 上响应器只绑 127.0.0.1（CA 签响应，带 nonce），A 经 SSH 隧道查询
+ *      `OCSP GOOD` / 吊销后即时 `OCSP REVOKED`（无需重拉 CRL）/ 攻击者 issuer → 失败 / 重签 → GOOD
  *
  * 用法: node scripts/test-cross-machine.mjs [--remote root@B_HOST]
  */
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:net";
 import { createInterface } from "node:readline";
 import { readFileSync, writeFileSync, mkdirSync, rmSync, copyFileSync, chmodSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -86,7 +89,7 @@ const VERIFY_FILES = [
   "evaluator/evaluate-plugins.mjs", "evaluator/tasks.json", "evaluator/acceptance-autonomous.json",
   "evaluator/plugins/numeric-metrics.mjs", "evaluator/plugins/autonomous-loop.mjs",
   "trustroot/append-log.mjs", "trustroot/evidence-store.mjs", "trustroot/trusted-ts.mjs", "trustroot/keyring.mjs",
-  "trustroot/root-manifest.mjs", "trustroot/pki.mjs",
+  "trustroot/root-manifest.mjs", "trustroot/pki.mjs", "trustroot/ocsp.mjs",
   "data/raw/inventory.csv",
 ];
 for (const f of VERIFY_FILES) {
@@ -433,6 +436,57 @@ assert("M10 attest cert reissued (new serial, not in CRL) → CERT OK (CRL check
   rvReissued.status === 0 && rvReissued.out.includes("ROOT MANIFEST OK"),
   `${crlReissued.out.trim()} | ${rvReissued.out.trim()}`);
 
+// ── M11: OCSP 在线吊销查询（B 响应器 127.0.0.1 + A 经 SSH 隧道查询）──
+const ocspServe = ssh(`${REMOTE_BASE}/remote.sh ocsp-serve`);
+const localPort = await new Promise((res) => {
+  const srv = createServer();
+  srv.listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => res(p)); });
+});
+const tunnel = spawn("ssh", [...SSH_OPTS, "-N", "-L", `127.0.0.1:${localPort}:127.0.0.1:18080`, REMOTE], { stdio: "ignore" });
+const ocspUrl = `http://127.0.0.1:${localPort}`;
+const waitTunnel = async () => {
+  for (let i = 0; i < 40; i++) {
+    const r = await fetch(`http://127.0.0.1:${localPort}/health`).catch(() => null);
+    if (r && r.ok) return true;
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  return false;
+};
+const tunnelOk = await waitTunnel();
+assert("M11 OCSP responder started on B (127.0.0.1 only) and reachable through an SSH tunnel",
+  ocspServe.status === 0 && ocspServe.out.includes("MARK_OCSP_SERVE: 127.0.0.1:18080") && tunnelOk,
+  `serve=${ocspServe.out.trim().slice(-120)} tunnel=${tunnelOk}`);
+
+const ocspGood = run("node", ["trustroot/ocsp.mjs", "check", join(fetched, "attest.crt"), "--ca", PIN_CA, "--url", ocspUrl]);
+assert("M11 OCSP GOOD for the current attest cert (response signature verified against pinned CA)",
+  ocspGood.status === 0 && ocspGood.out.includes("OCSP GOOD") && ocspGood.out.includes("verified against pinned CA"),
+  ocspGood.out.trim());
+
+// M11 负例 1：吊销后即时 OCSP REVOKED（不需要重拉 CRL / 清单）
+const rev2 = ssh(`${REMOTE_BASE}/remote.sh revoke-attest`);
+const ocspRevoked = run("node", ["trustroot/ocsp.mjs", "check", join(fetched, "attest.crt"), "--ca", PIN_CA, "--url", ocspUrl]);
+assert("M11 negative: revoked attest cert → OCSP REVOKED immediately (online status, no CRL refetch)",
+  rev2.status === 0 && ocspRevoked.status !== 0 && /OCSP REVOKED/.test(ocspRevoked.out),
+  ocspRevoked.out.trim());
+
+// M11 负例 2：攻击者 CA 作为 issuer → 响应器无此证书记录 / 校验失败
+const ocspAttacker = run("node", ["trustroot/ocsp.mjs", "check", join(fetched, "attest.crt"), "--ca", attackerCa, "--url", ocspUrl]);
+assert("M11 negative: attacker CA as issuer → OCSP CHECK FAILED",
+  ocspAttacker.status !== 0 && /OCSP CHECK FAILED/.test(ocspAttacker.out),
+  ocspAttacker.out.trim());
+
+// M11 重新签发 → OCSP GOOD
+const re3 = ssh(`${REMOTE_BASE}/remote.sh reissue-attest`);
+run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
+const ocspReissued = run("node", ["trustroot/ocsp.mjs", "check", join(fetched, "attest.crt"), "--ca", PIN_CA, "--url", ocspUrl]);
+assert("M11 attest cert reissued → OCSP GOOD again",
+  re3.status === 0 && ocspReissued.status === 0 && /OCSP GOOD/.test(ocspReissued.out),
+  ocspReissued.out.trim());
+
+tunnel.kill("SIGTERM");
+ssh(`${REMOTE_BASE}/remote.sh ocsp-stop`);
+refetch();
+
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
 const remotePrivList = ssh(`ls -1 ${REMOTE_BASE}/trustroot/private`);
@@ -476,8 +530,12 @@ const result = {
     crl_stale_mismatch_rejected: staleCrl.status !== 0 && /ca_crl sha256\/bytes mismatch/.test(staleCrl.out),
     crl_attacker_rejected: crlAttacker.status !== 0,
     crl_reissued_ok: reissued.status === 0 && crlReissued.status === 0 && rvReissued.status === 0,
+    ocsp_good: ocspGood.status === 0 && /OCSP GOOD/.test(ocspGood.out),
+    ocsp_revoked_rejected: rev2.status === 0 && ocspRevoked.status !== 0 && /OCSP REVOKED/.test(ocspRevoked.out),
+    ocsp_attacker_issuer_rejected: ocspAttacker.status !== 0 && /OCSP CHECK FAILED/.test(ocspAttacker.out),
+    ocsp_reissued_good: re3.status === 0 && ocspReissued.status === 0 && /OCSP GOOD/.test(ocspReissued.out),
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). There is no online OCSP responder and no third-party CA. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));

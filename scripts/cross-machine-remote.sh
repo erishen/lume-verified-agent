@@ -76,6 +76,20 @@ case "$CMD" in
   root-crl)
     cat "$PUB/root-ca.crl"
     ;;
+  ocsp-serve)
+    # 在线吊销查询响应器：只绑 127.0.0.1（A 经 SSH 隧道访问），响应由 CA 自身签发
+    pkill -f "trustroot/ocsp.mjs serve" 2>/dev/null || true
+    nohup node "$BUNDLE/trustroot/ocsp.mjs" serve --db "$CA_DB" --ca-cert "$PUB/root-ca.crt" --ca-key "$PRIV/ca.key" --host 127.0.0.1 --port 18080 > "$RUN/ocsp.log" 2>&1 &
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      node -e 'fetch("http://127.0.0.1:18080/health").then(r=>r.text()).then(t=>process.exit(t==="ok"?0:1)).catch(()=>process.exit(1))' && break
+      sleep 0.5
+    done
+    echo "MARK_OCSP_SERVE: 127.0.0.1:18080"
+    ;;
+  ocsp-stop)
+    pkill -f "trustroot/ocsp.mjs serve" 2>/dev/null || true
+    echo "MARK_OCSP_STOP"
+    ;;
   revoke-attest)
     # 吊销 attest 叶子证书（CA 数据库记录 + 重签 CRL + 刷新根清单）
     node "$BUNDLE/trustroot/pki.mjs" revoke "$PUB/attest.crt" --db "$CA_DB" --ca-key "$PRIV/ca.key" --ca-cert "$PUB/root-ca.crt" >/dev/null
@@ -221,7 +235,7 @@ case "$CMD" in
     make_manifest
     ;;
   *)
-    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys|refresh-manifest|root-pub|root-ca|root-crl|root-manifest|revoke-attest|reissue-attest|rotate-root-key|restore-root-key|rotate-ca|restore-ca" >&2
+    echo "usage: cross-machine-remote.sh init|register-exec-pub|sign|verify|verify-negative|verify-keyring-reject|keyring-status|reset-exec-keys|refresh-manifest|root-pub|root-ca|root-crl|root-manifest|ocsp-serve|ocsp-stop|revoke-attest|reissue-attest|rotate-root-key|restore-root-key|rotate-ca|restore-ca" >&2
     exit 2
     ;;
 esac
