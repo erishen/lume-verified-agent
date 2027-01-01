@@ -65,7 +65,7 @@
 
 ## 7. 结果：脚本化闭环已验证（2026-12-31 / 2027-01-01）
 
-**`make demo-autonomous-loop` 全绿**（16/16 断言 + CONTRACT INTACT + AUTONOMOUS LOOP ACCEPT）：
+**`make demo-autonomous-loop` 全绿**（21/21 断言 + CONTRACT INTACT + AUTONOMOUS LOOP ACCEPT）：
 
 | 验收 | 结果 |
 |---|---|
@@ -81,7 +81,7 @@
 - `gateway/evidence-collector.mjs`：多轮 `machine_verify` 取最终 pass、`planning` 从会话调用序列推断、`retry` 记录、execute 失败入 evidence。
 - `evaluator/plugins/autonomous-loop.mjs`：独立读 CSV、过滤负值、重算 mean（不信任 Agent）。
 - `evaluator/acceptance-autonomous.json` + `tasks.json`：任务注册 `autonomous-loop` + 验收工件（version/source/spec_sha256 自哈希）。
-- `scripts/test-autonomous-gateway.mjs`：16 断言（含端到端 verify-contract + evaluator）。
+- `scripts/test-autonomous-gateway.mjs`：21 断言（含端到端 verify-contract + evaluator + provenance 分层/绑定 + 执行宿主回执验签）。
 - `opencode.json`：项目级 MCP 配置（`mcp.servers.lume-gateway`）。
 
 **下一步**：真实 LLM 驱动（子 OpenCode 会话自主决策）验证 E1-E6 的自主性——见 §8。

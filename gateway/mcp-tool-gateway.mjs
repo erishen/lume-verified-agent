@@ -23,6 +23,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { collectEvidence } from "./evidence-collector.mjs";
+import { ensureExecKey, signExecutionReceipt } from "./execution-receipt.mjs";
 
 const HERE = dirname(dirname(new URL(import.meta.url).pathname).replace(/^\/+/, "/"));
 const argv = process.argv.slice(2);
@@ -35,6 +36,9 @@ const agentId = arg("--agent-id", "mcp-external-agent-001");
 const verifiedDefault = resolve(HERE, arg("--verified-program", "build/external-program.json"));
 const dataFile = resolve(HERE, arg("--data", "build/external-data.json"));
 const programFile = resolve(HERE, arg("--program", "build/external-program.json"));
+// 执行宿主签名回执：私钥只在网关进程读取（chmod 600）；验证侧用外部公钥独立验签
+const execKeyFile = resolve(HERE, arg("--exec-key", "build/exec-host.key"));
+const execPubFile = resolve(HERE, arg("--exec-pub", "build/exec-host.pub"));
 const schemaPath = resolve(HERE, "contracts", "tool-call.schema.json");
 const PROTOCOL_VERSION = "2025-03-26";
 const SCHEMA_ID = "lume-unified-tool-call/1";
@@ -42,6 +46,8 @@ const SERVER_INFO = { name: "lume-verified-mcp-gateway", version: "1.1.0" };
 const CLIENT_AUTHORITY_FIELDS = ["agent_id", "scope", "permission"];
 mkdirSync(dirname(sessionFile), { recursive: true });
 writeFileSync(sessionFile, "");   // 新会话
+const execKeys = ensureExecKey(execKeyFile, execPubFile);
+let lastGateVerdict = null;
 // 参考数据源由服务端准备，外部 Agent 不直接写入数据文件
 if (!existsSync(dataFile)) writeFileSync(dataFile, JSON.stringify([12, 24, 36, 48, 60]));
 
@@ -227,6 +233,8 @@ function handle(req) {
     }
   }
 
+  if (p.name === "machine_verify" && output.verdict) lastGateVerdict = output.verdict;
+
   const record = {
     seq: 0,                       // 由 session 写入时编号
     name: p.name, provider: "mcp-tool-gateway", permission: p.permission,
@@ -239,6 +247,20 @@ function handle(req) {
   };
   const prev = existsSync(sessionFile) && readFileSync(sessionFile, "utf8").trim().split("\n").filter(Boolean);
   record.seq = (prev ? prev.length : 0) + 1;
+  // 执行宿主签名回执：把 Gateway Observation（seq/授权）与 Server Execution Record（程序/数据/stdout/exit/gate）绑定
+  if (p.name === "execute" && authorized) {
+    const progNow = JSON.parse(readFileSync(programFile, "utf8"));
+    record.execution_receipt = signExecutionReceipt(execKeys.priv, execKeys.pub, {
+      seq: record.seq,
+      program_sha256: sha(canon(progNow)),
+      data_sha256: sha(readFileSync(dataFile, "utf8")),
+      stdout_sha256: sha(String(output.stdout || "")),
+      exit: output.exit ?? (isError ? 1 : 0),
+      gate_verdict: lastGateVerdict,
+      executed_at: new Date().toISOString(),
+      host: "gateway-tool-host",
+    });
+  }
   appendFileSync(sessionFile, JSON.stringify(record) + "\n");
   return {
     jsonrpc: "2.0", id: req.id,

@@ -44,18 +44,21 @@ function run(cmd, args, opts = {}) {
 }
 const docker = (args, opts) => run("docker", args, opts);
 
-// ── 0. 准备 evidence（缺失则先跑脚本化闭环生成）──
-let evFile = process.argv[2] ? resolve(process.argv[2]) : join(HERE, "evidence", "opencode-loop.json");
+// ── 0. 准备 evidence（优先带执行宿主回执的 auto-gateway；缺失则先跑脚本化闭环生成）──
+let evFile = process.argv[2] ? resolve(process.argv[2]) : join(HERE, "evidence", "auto-gateway.json");
 if (!existsSync(evFile)) {
-  const alt = join(HERE, "evidence", "auto-gateway.json");
+  const alt = join(HERE, "evidence", "opencode-loop.json");
   if (existsSync(alt)) evFile = alt;
   else {
     console.log("  (evidence missing — generating via test-autonomous-gateway)");
     run("node", ["scripts/test-autonomous-gateway.mjs"]);
-    evFile = alt;
+    evFile = join(HERE, "evidence", "auto-gateway.json");
   }
 }
 if (!existsSync(evFile)) { console.error("no evidence available:", evFile); process.exit(2); }
+// 执行宿主公钥（外部信任根：来自执行侧发布，不取自 evidence 内嵌 public_key）
+const execPubFile = join(HERE, "build", "auto-exec.pub");
+const hasExecReceipt = Boolean(JSON.parse(readFileSync(evFile, "utf8")).execution?.receipt);
 
 rmSync(WORK, { recursive: true, force: true });
 mkdirSync(WORK, { recursive: true });
@@ -105,6 +108,7 @@ try {
   copy("contracts/verify-contract.py");
   copy("contracts/canonical.py");
   copy("attestation/verify-attestation.mjs");
+  copy("attestation/verify-receipt.mjs");
   copy("attestation/lib.mjs");
   copy("evaluator/evaluate-plugins.mjs");
   copy("evaluator/tasks.json");
@@ -114,6 +118,7 @@ try {
   for (const f of readdirSync(join(HERE, "evaluator", "plugins"))) copy(`evaluator/plugins/${f}`);
   copyFileToBundle(signedEv, "evidence.json");
   copyFileToBundle(trustedPub, "trusted-pub.pem");
+  if (hasExecReceipt && existsSync(execPubFile)) copyFileToBundle(execPubFile, "exec-host-pub.pem");
   function copyFileToBundle(src, name) { mkdirSync(BUNDLE, { recursive: true }); cpSync(src, join(BUNDLE, name)); }
 
   // C8：bundle 不含执行侧代码 / 私钥
@@ -147,6 +152,16 @@ try {
   const va = docker(verifierArgs("node:24-slim", ["node", "attestation/verify-attestation.mjs", "verify", "evidence.json", "--pub", "trusted-pub.pem"]));
   assert("C3 verify-attestation in isolated container → ATTESTATION OK",
     va.status === 0 && /ATTESTATION OK/.test(va.out), va.out);
+
+  // ── 6b. C3b：验证容器（node）执行宿主回执验签（外部 exec-host --pub，网络关闭）──
+  let vrc = null;
+  if (hasExecReceipt) {
+    vrc = docker(verifierArgs("node:24-slim", ["node", "attestation/verify-receipt.mjs", "verify", "evidence.json", "--pub", "exec-host-pub.pem"]));
+    assert("C3b verify-receipt in isolated container → RECEIPT OK (gateway observation ↔ execution record bound)",
+      vrc.status === 0 && /RECEIPT OK/.test(vrc.out), vrc.out);
+  } else {
+    assert("C3b execution receipt present in evidence (evidence must carry execution.receipt)", false, `no execution.receipt in ${relative(HERE, evFile)}`);
+  }
 
   // ── 7. C4：验证容器（node）独立验收 ──
   const ev = docker(verifierArgs("node:24-slim", ["node", "evaluator/evaluate-plugins.mjs", "evidence.json", "--task", "autonomous-loop", "-o", "/tmp/evaluated.json"]));
@@ -182,6 +197,33 @@ try {
   assert("C6 forged signature (attacker key) → ATTESTATION BROKEN against external --pub",
     vaF.status === 2 && /ATTESTATION BROKEN/.test(vaF.out), vaF.out);
 
+  // ── 9b. C5b / C6b：执行宿主回执负例 ──
+  let vrcT = null, vrcF = null;
+  if (hasExecReceipt) {
+    // 篡改执行记录字段（output.stdout_sha256）→ 回执与 evidence 不一致 → RECEIPT BROKEN
+    const tamRec = JSON.parse(readFileSync(signedEv, "utf8"));
+    tamRec.output.stdout_sha256 = "0".repeat(64);
+    writeFileSync(join(BUNDLE, "evidence-tampered-exec.json"), JSON.stringify(tamRec, null, 2));
+    vrcT = docker(verifierArgs("node:24-slim", ["node", "attestation/verify-receipt.mjs", "verify", "evidence-tampered-exec.json", "--pub", "exec-host-pub.pem"]));
+    assert("C5b tampered execution record → RECEIPT BROKEN", vrcT.status === 2 && /RECEIPT BROKEN/.test(vrcT.out), vrcT.out);
+    // 伪造回执（攻击者密钥重签 payload，内嵌攻击者公钥）→ 外部 exec-host --pub 不认 → BROKEN
+    const forgeRecRes = run("node", ["-e", `
+      import { readFileSync, writeFileSync } from "node:fs";
+      import { canon, ed25519Sign } from "./attestation/lib.mjs";
+      const e = JSON.parse(readFileSync(process.argv[1], "utf8"));
+      const priv = readFileSync(process.argv[2], "utf8");
+      const pub = readFileSync(process.argv[3], "utf8");
+      const r = e.execution.receipt;
+      r.public_key = pub;
+      r.signature = ed25519Sign(canon(r.payload), priv);
+      writeFileSync(process.argv[4], JSON.stringify(e, null, 2));
+    `, signedEv, join(atkDir, "attacker.key"), join(atkDir, "attacker.pub"), join(BUNDLE, "evidence-forged-exec.json")]);
+    assert("C6b forged execution receipt prepared", forgeRecRes.status === 0, forgeRecRes.out);
+    vrcF = docker(verifierArgs("node:24-slim", ["node", "attestation/verify-receipt.mjs", "verify", "evidence-forged-exec.json", "--pub", "exec-host-pub.pem"]));
+    assert("C6b forged execution receipt (attacker key) → RECEIPT BROKEN against external exec-host --pub",
+      vrcF.status === 2 && /RECEIPT BROKEN/.test(vrcF.out), vrcF.out);
+  }
+
   // ── 10. C7：无 --pub → 拒绝（强制外部公钥）──
   const vaNo = docker(verifierArgs("node:24-slim", ["node", "attestation/verify-attestation.mjs", "verify", "evidence.json"]));
   assert("C7 verify-attestation without --pub rejected (exit 2)", vaNo.status === 2, vaNo.out);
@@ -201,13 +243,17 @@ try {
       verifier_contract: { container: "python:3.12-slim", network: "none", rootfs: "read-only", caps: "dropped", user: uid },
       verifier_attestation: { container: "node:24-slim", network: "none", rootfs: "read-only", caps: "dropped", user: uid, trust_root: "external --pub fetched from oracle /pubkey" },
       verifier_evaluator: { container: "node:24-slim", network: "none", rootfs: "read-only", caps: "dropped", user: uid },
+      verifier_receipt: { container: "node:24-slim", network: "none", rootfs: "read-only", caps: "dropped", user: uid, trust_root: "external exec-host --pub (published by execution side, not embedded in evidence)" },
     },
     checks: {
       contract: /CONTRACT INTACT/.test(vc.out),
       attestation: /ATTESTATION OK/.test(va.out),
+      execution_receipt: /RECEIPT OK/.test(vrc?.out || ""),
       acceptance: /PLUGIN EVALUATION ACCEPT/.test(ev.out),
       tamper_rejected: vcT.status !== 0 && vaT.status === 2,
       forgery_rejected: vaF.status === 2,
+      receipt_tamper_rejected: vrcT?.status === 2 && /RECEIPT BROKEN/.test(vrcT?.out || ""),
+      receipt_forgery_rejected: vrcF?.status === 2 && /RECEIPT BROKEN/.test(vrcF?.out || ""),
       no_pub_rejected: vaNo.status === 2,
       bundle_clean: !hasExec && !hasKey && !hasPriv,
     },

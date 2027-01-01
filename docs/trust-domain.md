@@ -46,20 +46,26 @@
 | **签名预言机** | `node:24-slim` 容器（`lume-oracle-crossdomain`，`127.0.0.1:8735`） | 私钥**只挂载到此容器**（`-v oracle-key:/key:ro`），其余容器无此挂载 |
 | **验证侧 · 契约** | `python:3.12-slim` 容器 | `--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user <uid>`，bundle 只读挂载 |
 | **验证侧 · 验签/验收** | `node:24-slim` 容器 | 同上；**信任根带外**：`--pub trusted-pub.pem` 来自预言机 `/pubkey` 端点，而非 evidence 内嵌 `public_key` |
+| **验证侧 · 执行宿主回执** | `node:24-slim` 容器 | 同上；`verify-receipt --pub exec-host-pub.pem`（外部执行宿主公钥，来自执行侧发布，不取自 evidence 内嵌 `public_key`）——绑定 Gateway Observation ↔ Server Execution Record |
 
-**验证侧 bundle 只含**：`contracts/{verify-contract.py,canonical.py}` · `attestation/{verify-attestation.mjs,lib.mjs}` · `evaluator/{evaluate-plugins.mjs,tasks.json,acceptance-*.json,plugins/*}` · `data/raw/inventory.csv` · `evidence.json` · `trusted-pub.pem`——**无执行侧代码、无 `.key`、无 `PRIVATE KEY`**（脚本断言）。
+**验证侧 bundle 只含**：`contracts/{verify-contract.py,canonical.py}` · `attestation/{verify-attestation.mjs,verify-receipt.mjs,lib.mjs}` · `evaluator/{evaluate-plugins.mjs,tasks.json,acceptance-*.json,plugins/*}` · `data/raw/inventory.csv` · `evidence.json` · `trusted-pub.pem` · `exec-host-pub.pem`——**无执行侧代码、无 `.key`、无 `PRIVATE KEY`**（脚本断言）。
 
-**结果（16/16 断言）**：
+**结果（20/20 断言）**：
 
 | 断言 | 结果 |
 |---|---|
 | C1 执行侧经 HTTP 调预言机容器签名（私钥只在预言机容器） | ✓ `signer=remote-signing-oracle`，`/pubkey` 可达 |
 | C2 验证容器（python）`verify-contract` | ✓ **CONTRACT INTACT** |
 | C3 验证容器（node）`verify-attestation --pub` 外部公钥 | ✓ **ATTESTATION OK** |
+| C3b 验证容器（node）`verify-receipt --pub` 外部执行宿主公钥 | ✓ **RECEIPT OK**（Gateway Observation ↔ Server Execution Record 绑定：seq/program/stdout/exit/gate） |
 | C4 验证容器（node）`evaluate-plugins --task autonomous-loop` | ✓ **ACCEPT** |
 | C5 篡改 evidence（`source` 改一行）→ 契约 FAIL + 验签 BROKEN | ✓ |
+| C5b 篡改执行记录（`output.stdout_sha256`）→ 回执 **RECEIPT BROKEN** | ✓ |
 | C6 伪造签名（攻击者密钥，内嵌攻击者公钥）→ 验签 BROKEN（外部 `--pub` 不认） | ✓ |
+| C6b 伪造执行宿主回执（攻击者密钥重签）→ **RECEIPT BROKEN** | ✓ |
 | C7 无 `--pub` → 拒绝（exit 2） | ✓ |
 | C8 bundle / 验证容器无执行侧代码、无私钥 | ✓ |
+
+**执行宿主签名回执（2027-01-01）**：网关在授权 `execute` 时由执行宿主（`gateway/execution-receipt.mjs`，私钥 `--exec-key` 只在网关进程，chmod 600）对执行记录签名——payload `{seq, program_sha256, data_sha256, stdout_sha256, exit, gate_verdict, executed_at, host}`——写入 `evidence.execution.receipt`；`provenance.binding` 标注 `execution_receipt_present/self_consistent/bound`。验证侧用**外部执行宿主公钥**（`--pub`）独立验签（`attestation/verify-receipt.mjs`），不信任 evidence 内嵌 `public_key`。这把 **Gateway Observation**（seq/授权）与 **Server Execution Record**（程序/数据/stdout/exit/gate）用执行宿主签名绑定为同一次执行。
 
 **诚实口径**：容器在同一宿主内核上——分离的是**管理域**（文件系统/网络/进程命名空间、UID、只读挂载、验证侧 `--network none`），**不是独立物理机器**；跨物理机器的信任根分离（不同主机/不同运维者）仍需真实多机部署。产物 `evidence/cross-domain/result.json`，脚本 `scripts/test-cross-domain.mjs`。

@@ -22,6 +22,8 @@ const gw = spawn("node", [join(HERE, "gateway", "mcp-tool-gateway.mjs"),
   "--program", join(HERE, "build", "auto-program.json"),
   "--verified-program", join(HERE, "build", "auto-program.json"),
   "--data", join(HERE, "build", "auto-data.json"),
+  "--exec-key", join(HERE, "build", "auto-exec.key"),
+  "--exec-pub", join(HERE, "build", "auto-exec.pub"),
 ], { stdio: ["pipe", "pipe", "pipe"] });
 let gwErr = "";
 gw.stderr.on("data", d => { gwErr += d.toString(); });
@@ -90,7 +92,7 @@ try {
 await new Promise(resolve => gw.on("close", resolve));
 
 // ── E3-E5：端到端证据 + 契约 + 独立验收 ──
-import { readFileSync as readF, existsSync as has } from "node:fs";
+import { readFileSync as readF, writeFileSync as writeF, existsSync as has } from "node:fs";
 import { spawnSync } from "node:child_process";
 const evFile = join(HERE, "evidence", "auto-gateway.json");
 if (has(evFile)) {
@@ -104,6 +106,20 @@ if (has(evFile)) {
   assert("E3 provenance binding: every client event matches a gateway observation",
     ev.provenance?.binding?.binding_ok === true && ev.provenance?.binding?.client_event_matches_gateway_observation === true,
     JSON.stringify(ev.provenance?.binding));
+  const exeRec = (ev.agent?.tool_calls || []).filter(t => t.name === "execute").pop();
+  const rcpt = ev.execution?.receipt;
+  assert("E4 execution receipt present + bound to gateway observation (seq/program/stdout/exit/gate)",
+    !!rcpt && rcpt.payload?.seq === exeRec?.seq && rcpt.payload?.stdout_sha256 === ev.output?.stdout_sha256 &&
+    rcpt.payload?.program_sha256 === ev.chain?.source_sha256 && rcpt.payload?.exit === ev.output?.exit &&
+    ev.provenance?.binding?.execution_receipt_self_consistent === true && ev.provenance?.binding?.execution_receipt_bound === true,
+    JSON.stringify(ev.provenance?.binding));
+  const vr = spawnSync("node", ["attestation/verify-receipt.mjs", "verify", evFile, "--pub", join(HERE, "build", "auto-exec.pub")], { encoding: "utf8", cwd: HERE });
+  assert("E4 verify-receipt with external exec-host pub → RECEIPT OK", vr.status === 0 && /RECEIPT OK/.test(vr.stdout || ""), (vr.stdout || vr.stderr || "").trim());
+  const tam = JSON.parse(readF(evFile, "utf8"));
+  tam.execution.receipt.payload.stdout_sha256 = "0".repeat(64);
+  writeF(join(HERE, "build", "auto-tampered-evidence.json"), JSON.stringify(tam, null, 2));
+  const vrt = spawnSync("node", ["attestation/verify-receipt.mjs", "verify", join(HERE, "build", "auto-tampered-evidence.json"), "--pub", join(HERE, "build", "auto-exec.pub")], { encoding: "utf8", cwd: HERE });
+  assert("E4 tampered receipt → RECEIPT BROKEN", vrt.status === 2 && /RECEIPT BROKEN/.test(vrt.stdout || ""), (vrt.stdout || "").trim());
   assert("E3 retry recorded (self-repaired after machine feedback)", String(ev.agent?.retry || "").includes("self-repaired"));
   const mv = (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify");
   assert("E1 multi-round verify", mv.length >= 2, `got ${mv.length}`);

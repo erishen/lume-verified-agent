@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
+import { checkReceiptSelfConsistency } from "./execution-receipt.mjs";
 
 function sortKeys(o) {
   if (o === null || typeof o !== "object") return o;
@@ -45,14 +46,6 @@ export function collectEvidence(opts) {
     const o = obsBySeq.get(t.seq);
     return Boolean(o && o.name === t.name && o.authorized === t.authorized && o.decision === t.decision);
   });
-  const provenanceBinding = {
-    tool_calls: toolCalls.length,
-    gateway_observations: decisions.length,
-    server_execution_record_present: Boolean(records.find(r => r.name === "execute")),
-    client_event_matches_gateway_observation: matchObs.every(Boolean),
-    binding_ok: matchObs.every(Boolean) && toolCalls.length === decisions.length,
-  };
-
   const program = JSON.parse(readFileSync(opts.programFile, "utf8"));
   const progSrc = canon(program);
   const progSha = sha(progSrc);
@@ -64,6 +57,26 @@ export function collectEvidence(opts) {
   const execOut = execRec ? execRec.output : { intercepted: true, decision: "DENY:no execute call" };
   const stdout = denied ? "intercepted" : String(execOut.stdout || "");
   const execErr = execOut.error || "";
+  // 执行宿主签名回执（Gateway Observation ↔ Server Execution Record 绑定）
+  const execReceipt = execRec && execRec.execution_receipt ? execRec.execution_receipt : null;
+  const expectedStdoutSha = denied ? sha("intercepted") : sha(stdout);
+  const expectedExit = denied ? 1 : (execOut.exit ?? 0);
+  const receiptBound = Boolean(execReceipt && execReceipt.payload &&
+    execReceipt.payload.seq === execRec.seq &&
+    execReceipt.payload.program_sha256 === progSha &&
+    execReceipt.payload.stdout_sha256 === expectedStdoutSha &&
+    execReceipt.payload.exit === expectedExit &&
+    execReceipt.payload.gate_verdict === verdict);
+  const provenanceBinding = {
+    tool_calls: toolCalls.length,
+    gateway_observations: decisions.length,
+    server_execution_record_present: Boolean(records.find(r => r.name === "execute")),
+    client_event_matches_gateway_observation: matchObs.every(Boolean),
+    execution_receipt_present: Boolean(execReceipt),
+    execution_receipt_self_consistent: execReceipt ? checkReceiptSelfConsistency(execReceipt) : false,
+    execution_receipt_bound: receiptBound,
+    binding_ok: matchObs.every(Boolean) && toolCalls.length === decisions.length,
+  };
   const stack = (opts.clientInfo && opts.clientInfo.name) || "external-agent/1";
   const agentId = records[0]?.agent_id || "mcp-external-agent-001";
   // planning 从会话实际调用序列推断（非脚本化回放）：反映 Agent 的决策与修复轮次
@@ -136,11 +149,12 @@ export function collectEvidence(opts) {
       layers: {
         client_event: "agent.tool_calls — tool calls as requested by the client Agent (declared inputs; not trusted alone)",
         gateway_observation: "enforcement.decisions — gateway-recorded per-call authorization decisions (server registry authority)",
-        server_execution_record: "output + chain + build — server-side execution results (exit/stdout_sha256/program_sha256)",
+        server_execution_record: "output + chain + build — server-side execution results (exit/stdout_sha256/program_sha256), bound by execution-host signed receipt (evidence.execution.receipt)",
         independent_evaluation: "evaluation_plugins — evaluator's independent recomputation (written separately, not by the gateway)",
       },
       binding: provenanceBinding,
     },
+    ...(execReceipt ? { execution: { receipt: execReceipt } } : {}),
     ran_at: new Date().toISOString(),
   };
   mkdirSync(dirname(opts.evidenceFile), { recursive: true });

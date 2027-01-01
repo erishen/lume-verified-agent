@@ -661,6 +661,11 @@ attack log inside Evidence**:
   跑 `verify-contract` / `verify-attestation --pub`（信任根带外来自 `/pubkey`）/ `evaluate-plugins`；
   负例（篡改 `source`→契约 FAIL + 验签 BROKEN、攻击者密钥伪造→验签 BROKEN、无 `--pub`→拒绝）。
   诚实口径：容器同宿主内核，分离管理域非物理机。见 `docs/trust-domain.md` §4。
+- **证据来源分层 + 执行宿主回执（2027-01-01）**：collector 标注 `provenance`
+  （`client-event` / `gateway-observation` / `server-execution-record` / `independent-evaluation`）
+  并校验 client-event ↔ gateway-observation 绑定；网关授权 `execute` 时由执行宿主签名回执
+  （`evidence.execution.receipt`），验证侧 `attestation/verify-receipt.mjs --pub` 用外部执行宿主公钥
+  独立验签，绑定 Gateway Observation ↔ Server Execution Record（`test-autonomous-gateway.mjs` 21 断言）。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 
