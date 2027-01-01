@@ -679,6 +679,10 @@ attack log inside Evidence**:
 - **网关证据接入可信根存储（TR-2，2027-01-01）**：`make demo-gateway-trustroot`——`mcp-tool-gateway --trustroot`
   把网关证据接入 append-only 事件日志（哈希链）+ 只读 Evidence 存储（写一次 + 0444）+ 可信时间戳；
   `verify-contract` CONTRACT INTACT（TR-2 字段），篡改日志/存储副本 → BROKEN。见 `docs/trust-domain.md` §7。
+- **客户端会话日志 ↔ 网关观察交叉校验（2027-01-01）**：`make demo-client-log-crosscheck`——MCP 客户端
+  （`external-agent.mjs --client-log`）独立记录 `tools/call`，验证侧 `attestation/verify-client-log.mjs`
+  交叉核对 client-event / gateway-observation 的 seq/name/input_sha256/decision（4 个负例 + DENY 路径一致）；
+  打破同源自指。见 `docs/trust-domain.md` §8。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 

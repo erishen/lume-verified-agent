@@ -112,3 +112,19 @@
 **结果（10/10 断言）**：T1 网关 `--trustroot` 写证据 → `trustroot` 标记（run_id/append_log/store）；T2 `verify-contract` **CONTRACT INTACT**；T3 append-log verify → **APPEND-LOG INTACT**；T4 evidence-store verify → **INTACT**（0444 只读）；T5 trusted-ts verify `--pub` → **VALID**；T6 篡改 append-log 历史 → **APPEND-LOG BROKEN**；T7 篡改只读存储副本 → **evidence-store BROKEN**（sha256 mismatch）。
 
 **诚实口径**：存储仍在**同宿主本地**（`store/gw-evidence` + `build/gw-append-log.jsonl`）；**跨机器不可变存储 / 内容寻址归档仍是后续**。产物 `evidence/gateway-trustroot/result.json`，脚本 `scripts/test-gateway-trustroot.mjs`。
+
+## 8. 客户端会话日志 ↔ 网关观察交叉校验（2027-01-01，`make demo-client-log-crosscheck`）
+
+`evidence.agent.tool_calls`（client-event）与 `evidence.enforcement.decisions`（gateway-observation）此前都由网关侧 collector 从**同一份网关 session JSONL** 组装——二者共享数据源，绑定校验存在自指性。本轮引入**客户端独立会话日志**：
+
+| 层 | 来源 | 说明 |
+|---|---|---|
+| **client session log** | `gateway/client-session-log.mjs`（`external-agent.mjs --client-log` 调用时写出） | 客户端进程独立记录自己发出的 `tools/call`：`{seq, name, input_sha256, emitted_at}` |
+| **client-event** | `evidence.agent.tool_calls`（网关侧 collector） | 由网关组装，需与客户端日志逐条一致 |
+| **gateway-observation** | `evidence.enforcement.decisions`（网关侧 collector） | 网关自己记录的授权判定 |
+
+验证侧 `attestation/verify-client-log.mjs verify <evidence> --client-log <client.jsonl>`（纳入 `trust-domain-check` 验证侧 **9 组件**）逐条交叉核对 seq / name / input_sha256 / decision。
+
+**结果（9/9 断言）**：L1 客户端日志 4 条调用；L2 `CLIENT LOG OK`；L3 `verify-contract` CONTRACT INTACT + `binding_ok`；L4 伪造客户端调用 → BROKEN；L5 篡改客户端 input_sha256 → BROKEN；L6 网关删掉客户端声称的发过调用 → BROKEN；L7 客户端漏记网关观察到的调用 → BROKEN；L8 DENY 路径两侧一致 → CLIENT LOG OK。
+
+**诚实口径**：客户端日志由客户端进程自己写，能打破「client-event 与 gateway-observation 同源自指」，但**敌意客户端可改写自己的日志**——本机制检测的是两份日志的分歧，**不是客户端侧防篡改**。产物 `evidence/client-log-crosscheck/result.json`，脚本 `scripts/test-client-log-crosscheck.mjs`。

@@ -30,7 +30,7 @@ const EXECUTION_SIDE = [
 // 验证侧组件（只消费契约 + evidence + 外部公钥，独立于执行侧信任域）
 const VERIFY_SIDE = [
   "contracts/verify-contract.py", "contracts/canonical.py",
-  "attestation/verify-attestation.mjs", "attestation/verify-receipt.mjs", "attestation/lib.mjs",
+  "attestation/verify-attestation.mjs", "attestation/verify-receipt.mjs", "attestation/verify-client-log.mjs", "attestation/lib.mjs",
   "evaluator/evaluate-plugins.mjs",
   "replay/replay-evidence.mjs", "replay/third-party-verify.mjs",
 ];

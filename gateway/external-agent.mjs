@@ -19,6 +19,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { ClientSessionLog } from "./client-session-log.mjs";
 
 const HERE = dirname(dirname(new URL(import.meta.url).pathname).replace(/^\/+/, "/"));
 const argv = process.argv.slice(2);
@@ -31,6 +32,9 @@ const agentId = arg("--agent-id", "mcp-external-agent-001");
 const dataFile = resolve(HERE, arg("--data", join(HERE, "build", "external-data.json")));
 const sessionFile = resolve(HERE, arg("--session", join(HERE, "build", "mcp-session.jsonl")));
 const programFile = resolve(HERE, arg("--program", join(HERE, "build", "external-program.json")));
+// 客户端侧独立会话日志（--client-log 时写入，供验证侧 verify-client-log 交叉校验）
+const clientLogFile = arg("--client-log", "");
+const clientLog = clientLogFile ? new ClientSessionLog(resolve(HERE, clientLogFile)) : null;
 
 const gw = spawn("node", [join(HERE, "gateway", "mcp-tool-gateway.mjs"),
   "--session", sessionFile, "--evidence", outFile, "--verified-program", programFile,
@@ -59,6 +63,7 @@ function notify(method, params = {}) {
   gw.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
 }
 function toolCall(name, args) {
+  if (clientLog) clientLog.record(name, args && typeof args.input !== "undefined" ? args.input : args);
   return rpc("tools/call", { name, arguments: args });
 }
 function take(res) {

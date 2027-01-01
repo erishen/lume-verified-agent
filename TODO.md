@@ -137,6 +137,8 @@
 
 ✅（2027-01-01 **网关证据接入可信根存储（TR-2）**，`make demo-gateway-trustroot`，10/10 断言）：`mcp-tool-gateway --trustroot` + `gateway/trustroot-apply.mjs` 把网关证据接入 append-only 事件日志（哈希链）+ 只读 Evidence 存储（写一次 + 0444）+ 可信时间戳；`evidence.trustroot` 标记通过 `verify-contract` TR-2 校验；篡改日志历史 → APPEND-LOG BROKEN，篡改存储副本 → evidence-store BROKEN。脚本 `scripts/test-gateway-trustroot.mjs`，产物 `evidence/gateway-trustroot/result.json`。**诚实口径**：存储仍在同宿主本地，跨机器不可变存储仍是后续。
 
+✅（2027-01-01 **客户端会话日志 ↔ 网关观察交叉校验**，`make demo-client-log-crosscheck`，9/9 断言）：`gateway/client-session-log.mjs`（`external-agent.mjs --client-log`）让客户端独立记录 `tools/call`；验证侧 `attestation/verify-client-log.mjs` 交叉核对 client-event / gateway-observation 的 seq/name/input_sha256/decision（伪造调用、篡改 input、网关漏记、客户端漏记均 BROKEN；DENY 路径两侧一致）；`trust-domain-check` 验证侧组件 8→9。脚本 `scripts/test-client-log-crosscheck.mjs`，产物 `evidence/client-log-crosscheck/result.json`。**诚实口径**：打破同源自指，但敌意客户端可改写自身日志——检测分歧而非客户端侧防篡改。
+
 **第三方 Replay（独立环境复核，评审 P2）**：当前 Replay 是受控同环境重放（RP-1），跨机器 / 跨版本位级一致未保证。目标：第三方在**独立环境**重放执行并复核 Evidence。与信任域分离同属「验证机制本身可信」的演进。✅（2026-12-31：`replay/third-party-verify.mjs`——用第三方自己的 lume-core 构建（lume-core-asan 0.17.1，区别于主构建 0.17.5）重放 evidence.source，验证**执行产物位级一致**（stdout_sha256/gate_verdict/exit 复现）；`make demo-replay-third-party`（独立构建位级一致复现 OK）+ `demo-replay-third-party-reject`（篡改输出 → 第三方 MISMATCH）全绿。仍非完整容器镜像/依赖封闭的独立环境，属后续演进。）
 
 **L2b / TEE 不优先（评审 P3）**：在真实外部 Agent 接入、跨语言契约、独立验收（P0 / P1 / P2）未完全闭环前，**不投入 TEE / 远程证明**——评审明确：继续堆叠硬件信任机制边际收益不高。L2a 签名预言机已是当前合理上限。
