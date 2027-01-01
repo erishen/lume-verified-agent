@@ -66,16 +66,26 @@ const run = (cmd, args, opts = {}) => {
 };
 // 腾讯云 SSH 会输出扫码登录横幅（stderr）；过滤横幅，只保留命令 stdout/stderr 实质行
 const stripBanner = (s) => s.split("\n").filter(l =>
-  !/QR code|WeChat|up\.yd\.qcloud\.com|^\*{10,}|^█+$/.test(l)).join("\n");
+  !/QR code|WeChat|up\.yd\.qcloud\.com|^\*{10,}|█|请使用微信扫码/.test(l) &&
+  !/^\*\* /.test(l) && !/store now, decrypt later/.test(l) &&
+  !/^Warning: Permanently added/.test(l)).join("\n");
 const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
   "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
 const ssh = (cmd) => { const r = run("ssh", [...SSH_OPTS, REMOTE, cmd]); return { ...r, out: stripBanner(r.out) }; };
 const scp = (src, dst) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-r", src, `${REMOTE}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
-// 第三方见证者 C（阿里云 ECS，不同云厂商）
-const WITNESS = process.env.LUME_WITNESS_REMOTE || "root@C_HOST";
-const WBASE = "/opt/lume-witness";
-const sshW = (cmd) => { const r = run("ssh", [...SSH_OPTS, WITNESS, cmd]); return { ...r, out: stripBanner(r.out) }; };
-const scpW = (src, dst) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-r", src, `${WITNESS}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
+// 第三方见证者 C（阿里云 ECS，不同云厂商）+ 独立运维凭据（witness 非 root 用户 + 独立 SSH 密钥）
+const WITNESS_HOST = process.env.LUME_WITNESS_HOST || "C_HOST";
+const WITNESS_ROOT = `root@${WITNESS_HOST}`;
+const WITNESS_USER = "witness";
+const WITNESS = `${WITNESS_USER}@${WITNESS_HOST}`;
+const WBASE = `/home/${WITNESS_USER}/lume-witness`;
+const WITNESS_KEY = join(HERE, "build", "witness-ssh.key");
+const WITNESS_PUBKEY = WITNESS_KEY + ".pub";
+const PIN_WITNESS = join(HERE, "build", "pinned-witness.pub");
+const B_SSH_KEY = join(process.env.HOME || "/root", ".ssh", "id_rsa");
+const sshW = (cmd) => { const r = run("ssh", [...SSH_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", WITNESS, cmd]); return { ...r, out: stripBanner(r.out) }; };
+const scpW = (src, dst) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", "-r", src, `${WITNESS}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
+const scpWFrom = (remotePath, localPath) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", `${WITNESS}:${remotePath}`, localPath]); return { ...r, out: stripBanner(r.out) }; };
 const sha256Hex = (b) => createHash("sha256").update(b).digest("hex");
 
 rmSync(WORK, { recursive: true, force: true });
@@ -534,6 +544,54 @@ const rvEnrollTampered = run("node", ["trustroot/pki.mjs", "verify-enrollment", 
 assert("M12 negative: tampered enrollment record → ENROLLMENT BROKEN",
   rvEnrollTampered.status !== 0 && /ENROLLMENT BROKEN/.test(rvEnrollTampered.out), rvEnrollTampered.out.trim());
 
+// ── M14: 独立运维凭据（witness 非 root 用户 + 独立 SSH 密钥，与 B 的 id_rsa 不同）──
+// 1) 独立见证 SSH 密钥（只生成在 A 的 build/，0600；与 B 用的 id_rsa 不同）
+if (!existsSync(WITNESS_KEY)) {
+  run("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "lume-witness-ops", "-f", WITNESS_KEY]);
+  chmodSync(WITNESS_KEY, 0o600);
+}
+const witnessKeyFp = (run("ssh-keygen", ["-lf", WITNESS_PUBKEY]).out.match(/\S+ \S+/) || [""])[0].split(" ")[1] || "";
+const bKeyFp = (run("ssh-keygen", ["-lf", B_SSH_KEY + ".pub"]).out.match(/\S+ \S+/) || [""])[0].split(" ")[1] || "";
+const witnessKeyDistinct = /^SHA256:/.test(witnessKeyFp) && witnessKeyFp !== bKeyFp;
+const witnessKeyMode = process.platform === "win32" || statPinMode(WITNESS_KEY) === "600";
+
+// 2) 首次 provisioning（root，仅创建 witness 用户 + 安装见证公钥 + 清掉旧 root 布局）
+const witnessReachable = () => stripBanner(run("ssh", [...SSH_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]).out).trim() === WITNESS_USER;
+let witnessProvisioned = false;
+if (!witnessReachable()) {
+  const pub = readFileSync(WITNESS_PUBKEY, "utf8").trim();
+  const provScript = [
+    "set -e",
+    `id ${WITNESS_USER} >/dev/null 2>&1 || useradd -m -s /bin/bash ${WITNESS_USER}`,
+    `mkdir -p /home/${WITNESS_USER}/.ssh && chmod 700 /home/${WITNESS_USER}/.ssh && chown ${WITNESS_USER}:${WITNESS_USER} /home/${WITNESS_USER}/.ssh`,
+    `touch /home/${WITNESS_USER}/.ssh/authorized_keys`,
+    `grep -qxF '${pub}' /home/${WITNESS_USER}/.ssh/authorized_keys || echo '${pub}' >> /home/${WITNESS_USER}/.ssh/authorized_keys`,
+    `chown ${WITNESS_USER}:${WITNESS_USER} /home/${WITNESS_USER}/.ssh/authorized_keys && chmod 600 /home/${WITNESS_USER}/.ssh/authorized_keys`,
+    "rm -rf /opt/lume-witness",
+    "echo MARK_WITNESS_USER",
+  ].join("\n");
+  const prov = run("ssh", [...SSH_OPTS, WITNESS_ROOT, "bash -s"], { input: provScript });
+  witnessProvisioned = prov.status === 0 && stripBanner(prov.out).includes("MARK_WITNESS_USER");
+  // 新见证身份（独立用户/密钥）重新带外登记：旧 pin 作废
+  rmSync(PIN_WITNESS, { force: true });
+}
+const witnessReachable2 = witnessReachable();
+const witnessUid = sshW("id -u").out.trim();
+const witnessIsNonRoot = witnessReachable2 && witnessUid !== "0" && /^[0-9]+$/.test(witnessUid);
+// B 的 SSH 密钥（id_rsa）不能以 witness 身份登 C
+const bKeyAsWitness = run("ssh", [...SSH_OPTS, "-i", B_SSH_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]);
+const bKeyCannotWitness = bKeyAsWitness.status !== 0 && /Permission denied/i.test(bKeyAsWitness.out);
+// 见证密钥没有安装到 B（B 不能用见证密钥）
+const wKeyOnB = ssh(`grep -cF '${readFileSync(WITNESS_PUBKEY, "utf8").trim()}' /root/.ssh/authorized_keys 2>/dev/null || true`);
+const witnessKeyNotOnB = (wKeyOnB.out.trim().split(/\r?\n/).filter(Boolean).pop() || "").trim() === "0";
+assert("M14 dedicated non-root witness user on C (uid != 0) reached with a separate SSH key (fingerprint differs from B's key)",
+  witnessIsNonRoot && witnessKeyDistinct && witnessKeyMode,
+  `uid=${witnessUid} fp=${witnessKeyFp} bFp=${bKeyFp} mode=${statPinMode(WITNESS_KEY)}`);
+assert("M14 B's SSH key (id_rsa) cannot authenticate as the witness user on C",
+  bKeyCannotWitness, bKeyAsWitness.out.trim().slice(0, 200));
+assert("M14 witness SSH key is not authorized on B (B cannot use the witness key)",
+  witnessKeyNotOnB, `out=${JSON.stringify(wKeyOnB.out)}`);
+
 // ── M13: 第三方见证者（C：阿里云 ECS，不同云厂商）──
 const wId = sshW("hostname; uname -s -m; cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id");
 const wLines = wId.out.trim().split("\n");
@@ -549,7 +607,8 @@ const wScript = scpW(join(HERE, "scripts", "cross-machine-witness.sh"), `${WBASE
 const wInit = sshW(`chmod +x ${WBASE}/witness.sh && ${WBASE}/witness.sh init`);
 assert("M13 witness keypair generated on C (0700 root, only on C) and verify-side bundle deployed to C",
   wPrep.status === 0 && wBundle.status === 0 && wScript.status === 0 &&
-  wInit.status === 0 && wInit.out.includes("MARK_WITNESS_INIT"), `prep=${wPrep.status} init=${wInit.out.slice(-160)}`);
+  wInit.status === 0 && wInit.out.includes("MARK_WITNESS_INIT") && wInit.out.includes("user=witness"),
+  `prep=${wPrep.status} init=${wInit.out.slice(-160)}`);
 
 // C 的独立 pin：A 带外送达 pin 的根 CA 证书 → C 写自己的首次登记记录
 scpW(PIN_CA, `${WBASE}/public/root-ca.crt`);
@@ -561,7 +620,6 @@ assert("M13 C pinned B's root CA out-of-band (own enrollment record on C; finger
   `pin=${wPin.out.trim().slice(-160)} fp=${wFp}`);
 
 // A 首次 pin C 的见证公钥（带外，持久化 0444）
-const PIN_WITNESS = join(HERE, "build", "pinned-witness.pub");
 const witnessPinExisted = existsSync(PIN_WITNESS);
 if (!witnessPinExisted) {
   const wp = sshW(`${WBASE}/witness.sh witness-pub`);
@@ -586,7 +644,7 @@ assert("M13 C independently verified B's root manifest + artifact digests + CRL 
   `transfer=${wTransfer.filter(r => r.status !== 0).length} attest=${wAttest.out.trim().slice(-200)}`);
 
 const receiptLocal = join(WORK, "witness-receipt.json");
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${WITNESS}:${WBASE}/public/witness-receipt.json`, receiptLocal]);
+scpWFrom(`${WBASE}/public/witness-receipt.json`, receiptLocal);
 const wVerify = run("node", ["trustroot/witness.mjs", "verify", "--receipt", receiptLocal, "--pub", PIN_WITNESS,
   "--manifest", mfPath, "--ca-cert", PIN_CA]);
 assert("M13 A verified the witness receipt against C's pinned witness key (manifest sha256 / CA fingerprint / epoch match)",
@@ -633,12 +691,22 @@ assert("M13 negative: tampered artifact (attest.pub) → WITNESS REJECTED on C",
 
 // 恢复后重新见证 → OK
 const wReAttest = sshW(`${WBASE}/witness.sh attest`);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${WITNESS}:${WBASE}/public/witness-receipt.json`, receiptLocal]);
+scpWFrom(`${WBASE}/public/witness-receipt.json`, receiptLocal);
 const wReVerify = run("node", ["trustroot/witness.mjs", "verify", "--receipt", receiptLocal, "--pub", PIN_WITNESS,
   "--manifest", mfPath, "--ca-cert", PIN_CA]);
 assert("M13 C re-attested after restoring artifacts → WITNESS OK again",
   wReAttest.status === 0 && /WITNESS ATTESTED/.test(wReAttest.out) && wReVerify.status === 0 && /WITNESS OK/.test(wReVerify.out),
   `${wReAttest.out.trim().slice(-120)} ${wReVerify.out.trim()}`);
+
+// M14: 见证角色以非 root 用户运行，私钥归 witness 所有（0600），且不能写 root 的文件
+const wPerms = sshW(`stat -c '%U %a' ${WBASE}/private/witness.key; stat -c '%U %a' ${WBASE}/private; stat -c '%U %a' ${WBASE}/private/enrollment.json`).out.trim().split("\n");
+const wKeyPerm = (wPerms[0] || "").trim(), wDirPerm = (wPerms[1] || "").trim(), wEnrollPerm = (wPerms[2] || "").trim();
+const wRootWritable = (sshW("test -w /root/.ssh/authorized_keys && echo writable || echo denied").out.trim().split(/\r?\n/).filter(Boolean).pop() || "").trim();
+assert("M14 witness key owned by the witness user (0600), private dir 0700, enrollment 0600 — not root-owned",
+  wKeyPerm === "witness 600" && wDirPerm === "witness 700" && wEnrollPerm === "witness 600",
+  `key=${wKeyPerm} dir=${wDirPerm} enroll=${wEnrollPerm}`);
+assert("M14 witness user cannot write root-owned files on C (non-root role)",
+  wRootWritable === "denied", wRootWritable);
 
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
@@ -656,7 +724,8 @@ const result = {
       holds: ["attestation private key (0700 root, never leaves B)", "trusted-timestamp private key", "root-manifest signing key (0700 root, never leaves B)", "root CA private key + CA database (0700 root, never leaves B)", "exec-host keyring (out-of-band registered public key)"],
       isolation: "unshare -n (no network) + setpriv --reuid=65534 (nobody) + read-only verify-side bundle (no execution-side code, no private keys)" },
     witness_side: { host: wHost, kernel: wKernel, machine_id: wMachineId,
-      holds: ["witness private key (0700 root, never leaves C)", "own out-of-band pinned root CA certificate + enrollment record"],
+      user: WITNESS_USER,
+      holds: ["witness private key (0600 witness, never leaves C)", "own out-of-band pinned root CA certificate + enrollment record", "dedicated SSH key (ed25519, only on A, distinct from B's key)"],
       role: "independent verification of B's root manifest + artifact digests + CRL against its own pin, signs a witness receipt (Ed25519)" },
   },
   checks: {
@@ -705,8 +774,12 @@ const result = {
     witness_tampered_manifest_rejected: wRejectMf.status !== 0 && /WITNESS REJECTED/.test(wRejectMf.out),
     witness_tampered_artifact_rejected: wRejectArt.status !== 0 && /WITNESS REJECTED/.test(wRejectArt.out),
     witness_reverified_ok: wReAttest.status === 0 && wReVerify.status === 0 && /WITNESS OK/.test(wReVerify.out),
+    witness_credential_separated: witnessIsNonRoot && witnessKeyDistinct && witnessKeyMode,
+    witness_b_key_cannot_auth: bKeyCannotWitness,
+    witness_key_not_on_b: witnessKeyNotOnB,
+    witness_non_root_files: wKeyPerm === "witness 600" && wDirPerm === "witness 700" && wEnrollPerm === "witness 600" && wRootWritable === "denied",
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. The first-use root CA pin is additionally recorded in an enrollment file (fingerprint computed independently on both machines and compared out-of-band, persisted across runs; replacing the pinned cert or tampering the record is rejected). A third distinct physical machine (Alibaba Cloud ECS, a different cloud vendor from B) acts as an independent witness (M13): it pins B's root CA out-of-band into its own enrollment record, independently verifies B's root manifest + artifact digests + CRL against that pin, and signs a witness receipt (Ed25519, witness key only on C) binding the manifest sha256 / CA fingerprint / epoch; A verifies the receipt against C's pinned witness public key (tampered receipt / wrong witness key / tampered manifest / tampered artifact are all rejected). C is still administered by the same operator with the same SSH key, and C's copy of B's artifacts is couriered by A over SSH — this is not an independent third-party operator. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. The first-use root CA pin is additionally recorded in an enrollment file (fingerprint computed independently on both machines and compared out-of-band, persisted across runs; replacing the pinned cert or tampering the record is rejected). A third distinct physical machine (Alibaba Cloud ECS, a different cloud vendor from B) acts as an independent witness (M13): it pins B's root CA out-of-band into its own enrollment record, independently verifies B's root manifest + artifact digests + CRL against that pin, and signs a witness receipt (Ed25519, witness key only on C) binding the manifest sha256 / CA fingerprint / epoch; A verifies the receipt against C's pinned witness public key (tampered receipt / wrong witness key / tampered manifest / tampered artifact are all rejected). Credential separation (M14): the witness role runs on C as a dedicated non-root user (witness) with its own ed25519 SSH key (distinct from the key used for B), the witness key is not authorized on B, B's SSH key cannot authenticate as the witness user on C, and the witness key/dir/enrollment are owned by the witness user (0600/0700) rather than root. However C's root account still trusts the shared key (provisioning path) and C is still administered by the same operator, and C's copy of B's artifacts is couriered by A over SSH — this is not an independent third-party operator. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));
