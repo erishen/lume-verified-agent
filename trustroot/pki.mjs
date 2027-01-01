@@ -22,8 +22,9 @@
  *   node trustroot/pki.mjs gen-crl --db <ca-db> --ca-key <ca.key> --ca-cert <ca.crt> --crl <crl.pem>
  *   node trustroot/pki.mjs verify <cert.pem> --ca <ca.crt> [--crl <crl.pem>] [--pub <pub.pem>] [--at <epoch>]
  *   node trustroot/pki.mjs fingerprint <cert.pem>                       # sha256(DER)，带外比对用
- *   node trustroot/pki.mjs enroll --cert <ca.crt> --enrollment <file>  # 记录首次带外登记（指纹 + 时间）
- *   node trustroot/pki.mjs verify-enrollment --cert <ca.crt> --enrollment <file>  # pin 文件是否仍与登记一致
+ *   node trustroot/pki.mjs enroll --cert <ca.crt> --enrollment <file> [--as next]  # 记录首次带外登记（或轮换过渡的 next pin）
+ *   node trustroot/pki.mjs verify-enrollment --cert <ca.crt> --enrollment <file> [--as next]  # pin 文件是否仍与登记一致
+ *   node trustroot/pki.mjs promote-enrollment --enrollment <file>  # 显式退役旧 pin：next → current，旧指纹入 history
  *   exit 0 = CERT OK；2 = CERT BROKEN
  */
 import { createHash, X509Certificate, createPublicKey } from "node:crypto";
@@ -308,17 +309,33 @@ if (isMain && cmd === "fingerprint") {
 
 if (isMain && cmd === "enroll") {
   const certFile = arg("--cert"), enrollFile = arg("--enrollment");
-  if (!certFile || !enrollFile) { console.error("usage: pki.mjs enroll --cert <ca.crt> --enrollment <file>"); process.exit(2); }
+  const asNext = arg("--as", "") === "next";
+  if (!certFile || !enrollFile) { console.error("usage: pki.mjs enroll --cert <ca.crt> --enrollment <file> [--as next]"); process.exit(2); }
   const pem = readFileSync(certFile, "utf8");
   const x = new X509Certificate(pem);
-  const rec = {
-    schema: "lume-pin-enrollment/1",
+  const entry = {
     fingerprint: "sha256:" + certDerSha256(pem),
     subject: x.subject.replace(/\n/g, ","),
     valid_to: x.validTo,
     pinned_at: new Date().toISOString(),
-    source: "out-of-band (fingerprint compared between the two machines at first enrollment)",
+    source: asNext
+      ? "out-of-band (next pin registered for root CA rotation; fingerprint compared between the two machines)"
+      : "out-of-band (fingerprint compared between the two machines at first enrollment)",
   };
+  if (asNext) {
+    let rec;
+    try { rec = JSON.parse(readFileSync(enrollFile, "utf8")); } catch {
+      console.log("ENROLLMENT BROKEN (no current enrollment record to rotate from)"); process.exit(2);
+    }
+    if (rec.schema !== "lume-pin-enrollment/1" || !rec.fingerprint) {
+      console.log("ENROLLMENT BROKEN (malformed enrollment record)"); process.exit(2);
+    }
+    rec.next = entry;
+    writeFileSync(enrollFile, JSON.stringify(rec, null, 2));
+    console.log(`ENROLLED NEXT — ${entry.fingerprint} (current stays ${rec.fingerprint})`);
+    process.exit(0);
+  }
+  const rec = { schema: "lume-pin-enrollment/1", ...entry };
   writeFileSync(enrollFile, JSON.stringify(rec, null, 2));
   console.log(`ENROLLED — ${rec.fingerprint} (${enrollFile})`);
   process.exit(0);
@@ -326,7 +343,8 @@ if (isMain && cmd === "enroll") {
 
 if (isMain && cmd === "verify-enrollment") {
   const certFile = arg("--cert"), enrollFile = arg("--enrollment");
-  if (!certFile || !enrollFile) { console.error("usage: pki.mjs verify-enrollment --cert <ca.crt> --enrollment <file>"); process.exit(2); }
+  const asNext = arg("--as", "") === "next";
+  if (!certFile || !enrollFile) { console.error("usage: pki.mjs verify-enrollment --cert <ca.crt> --enrollment <file> [--as next]"); process.exit(2); }
   let rec, fp;
   try {
     rec = JSON.parse(readFileSync(enrollFile, "utf8"));
@@ -337,15 +355,43 @@ if (isMain && cmd === "verify-enrollment") {
   if (rec.schema !== "lume-pin-enrollment/1" || !/^sha256:[0-9a-f]{64}$/.test(rec.fingerprint || "")) {
     console.log("ENROLLMENT BROKEN (malformed enrollment record)"); process.exit(2);
   }
-  if (rec.fingerprint !== fp) {
-    console.log(`ENROLLMENT BROKEN (pinned cert fingerprint ${fp} does not match the enrollment record ${rec.fingerprint})`);
+  if (asNext && !rec.next) {
+    console.log("ENROLLMENT BROKEN (no next pin registered in the enrollment record)"); process.exit(2);
+  }
+  const expected = asNext ? rec.next.fingerprint : rec.fingerprint;
+  if (expected !== fp) {
+    console.log(`ENROLLMENT BROKEN (pinned cert fingerprint ${fp} does not match the ${asNext ? "next" : "current"} enrollment record ${expected})`);
     process.exit(2);
   }
-  console.log(`ENROLLMENT OK — ${fp} (pinned cert matches the first out-of-band enrollment record)`);
+  console.log(`ENROLLMENT OK — ${fp} (pinned cert matches the ${asNext ? "next" : "current"} out-of-band enrollment record)`);
+  process.exit(0);
+}
+
+if (isMain && cmd === "promote-enrollment") {
+  const enrollFile = arg("--enrollment");
+  if (!enrollFile) { console.error("usage: pki.mjs promote-enrollment --enrollment <file>"); process.exit(2); }
+  let rec;
+  try { rec = JSON.parse(readFileSync(enrollFile, "utf8")); } catch {
+    console.log("ENROLLMENT BROKEN (unreadable enrollment record)"); process.exit(2);
+  }
+  if (rec.schema !== "lume-pin-enrollment/1" || !rec.next || !/^sha256:[0-9a-f]{64}$/.test(rec.next.fingerprint || "")) {
+    console.log("ENROLLMENT BROKEN (no next pin to promote)"); process.exit(2);
+  }
+  const old = rec.fingerprint;
+  rec.history = Array.isArray(rec.history) ? rec.history : [];
+  rec.history.push({ fingerprint: rec.fingerprint, subject: rec.subject, valid_to: rec.valid_to, pinned_at: rec.pinned_at,
+    retired_at: new Date().toISOString(), reason: "root CA rotation finalized" });
+  rec.fingerprint = rec.next.fingerprint;
+  rec.subject = rec.next.subject;
+  rec.valid_to = rec.next.valid_to;
+  rec.pinned_at = rec.next.pinned_at;
+  delete rec.next;
+  writeFileSync(enrollFile, JSON.stringify(rec, null, 2));
+  console.log(`ENROLLMENT PROMOTED — ${rec.fingerprint} (previous ${old} retired, history kept)`);
   process.exit(0);
 }
 
 if (isMain) {
-  console.error("usage: node trustroot/pki.mjs init-ca|init-db|issue|revoke|gen-crl|verify|fingerprint|enroll|verify-enrollment ...");
+  console.error("usage: node trustroot/pki.mjs init-ca|init-db|issue|revoke|gen-crl|verify|fingerprint|enroll|verify-enrollment|promote-enrollment ...");
   process.exit(2);
 }

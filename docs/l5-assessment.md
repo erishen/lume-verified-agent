@@ -14,10 +14,10 @@
 | L5.5 | 网关证据接入 TR-2 可信根存储（append-only 日志 + 只读存储 + 可信时间戳） | `make demo-gateway-trustroot` | 10/10 |
 | L5.6 | 客户端会话日志 ↔ 网关观察交叉校验（打破同源自指） | `make demo-client-log-crosscheck` | 9/9 |
 | L5.7 | 官方 MCP SDK 路径（协议层由 SDK 承担，复用参考运行时） | `make demo-mcp-sdk` | 11/11 |
-| L5.8 | 跨物理机器信任根分离（两台真实物理机；根清单 pin + X.509 根 CA 证书链 + CRL + OCSP） | `make demo-cross-machine` | 66/66 |
+| L5.8 | 跨物理机器信任根分离（两台真实物理机；根清单 pin + X.509 根 CA 证书链 + CRL + OCSP + 根 CA 轮换双 pin 过渡） | `make demo-cross-machine` | 83/83 |
 | L5.9 | 第三方见证者（第三台物理机 C：阿里云 ECS，不同云厂商；独立 pin + 独立校验根清单/摘要/CRL + 见证回执） | `make demo-cross-machine`（`witness_*` 检查项） | 11/11 |
 
-> 注：`evidence/<demo>/result.json` 的 `checks` 是汇总布尔项（如 cross-machine 45 项，其中 34 项归 L5.8、11 项归 L5.9），断言数见各 demo 输出与对应文档（上表右侧列为文档记录的断言数）。
+> 注：`evidence/<demo>/result.json` 的 `checks` 是汇总布尔项（cross-machine 的检查项按前缀归 L5.8 / L5.9），断言数见各 demo 输出与对应文档（上表右侧列为文档记录的断言数）。
 
 ## 2. 评级
 

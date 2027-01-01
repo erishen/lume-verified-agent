@@ -69,10 +69,27 @@ const stripBanner = (s) => s.split("\n").filter(l =>
   !/QR code|WeChat|up\.yd\.qcloud\.com|^\*{10,}|█|请使用微信扫码/.test(l) &&
   !/^\*\* /.test(l) && !/store now, decrypt later/.test(l) &&
   !/^Warning: Permanently added/.test(l)).join("\n");
-const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
+// 连接复用：B 的 SSH 网关在密集连接下会瞬断（限流），同一主机复用一条 master 连接（12 连发 0 失败）
+const SSH_CTL = "/tmp/lume-ssh-%C";
+const CTL_OPTS = ["-o", "ControlMaster=auto", "-o", `ControlPath=${SSH_CTL}`, "-o", "ControlPersist=120"];
+const SSH_BASE = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no",
   "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
-const ssh = (cmd) => { const r = run("ssh", [...SSH_OPTS, REMOTE, cmd]); return { ...r, out: stripBanner(r.out) }; };
-const scp = (src, dst) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-r", src, `${REMOTE}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
+const SSH_OPTS = [...SSH_BASE, ...CTL_OPTS];
+// 负例必须独立连接（不复用 multiplexed master，否则会沿用之前用 witness 密钥建立的会话）
+const NO_CTL = ["-o", "ControlMaster=no", "-o", "ControlPath=none"];
+// B 的 SSH 网关在密集连接下会瞬断（Connection closed/reset）——瞬时错误重试 3 次（1s/2s 退避）
+const TRANSIENT_SSH = /Connection closed|Connection reset|kex_exchange_identification|Broken pipe|Operation timed out|Connection timed out|ECONNRESET/i;
+const runSsh = (cmd, args, opts = {}) => {
+  let r;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    r = run(cmd, args, opts);
+    if (r.status === 0 || !TRANSIENT_SSH.test(r.out)) return r;
+    spawnSync("sleep", [String(attempt)]);
+  }
+  return r;
+};
+const ssh = (cmd) => { const r = runSsh("ssh", [...SSH_OPTS, REMOTE, cmd]); return { ...r, out: stripBanner(r.out) }; };
+const scp = (src, dst) => { const r = runSsh("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, "-r", src, `${REMOTE}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
 // 第三方见证者 C（阿里云 ECS，不同云厂商）+ 独立运维凭据（witness 非 root 用户 + 独立 SSH 密钥）
 const WITNESS_HOST = process.env.LUME_WITNESS_HOST || "C_HOST";
 const WITNESS_ROOT = `root@${WITNESS_HOST}`;
@@ -86,9 +103,9 @@ const WITNESS_ADMIN_KEY = join(HERE, "build", "witness-admin-ssh.key");
 const WITNESS_ADMIN_PUBKEY = WITNESS_ADMIN_KEY + ".pub";
 const PIN_WITNESS = join(HERE, "build", "pinned-witness.pub");
 const B_SSH_KEY = join(process.env.HOME || "/root", ".ssh", "id_rsa");
-const sshW = (cmd) => { const r = run("ssh", [...SSH_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", WITNESS, cmd]); return { ...r, out: stripBanner(r.out) }; };
-const scpW = (src, dst) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", "-r", src, `${WITNESS}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
-const scpWFrom = (remotePath, localPath) => { const r = run("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", `${WITNESS}:${remotePath}`, localPath]); return { ...r, out: stripBanner(r.out) }; };
+const sshW = (cmd) => { const r = runSsh("ssh", [...SSH_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", WITNESS, cmd]); return { ...r, out: stripBanner(r.out) }; };
+const scpW = (src, dst) => { const r = runSsh("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", "-r", src, `${WITNESS}:${dst}`]); return { ...r, out: stripBanner(r.out) }; };
+const scpWFrom = (remotePath, localPath) => { const r = runSsh("scp", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", `${WITNESS}:${remotePath}`, localPath]); return { ...r, out: stripBanner(r.out) }; };
 const sha256Hex = (b) => createHash("sha256").update(b).digest("hex");
 
 rmSync(WORK, { recursive: true, force: true });
@@ -209,7 +226,7 @@ const s5 = scp(payloadFile, `${REMOTE_BASE}/run/payload.json`);
 const sign = ssh(`${REMOTE_BASE}/remote.sh sign ${REMOTE_BASE}/run/evidence.json`);
 assert("M4 attestation + trusted timestamp signed by remote trust-root private key (never leaves B)",
   sign.status === 0 && sign.out.includes("MARK_SIGN:"), sign.out.slice(-200));
-const pulled = run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/run/evidence.json`, join(WORK, "evidence-remote.json")]);
+const pulled = runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/run/evidence.json`, join(WORK, "evidence-remote.json")]);
 const remoteEv = JSON.parse(readFileSync(join(WORK, "evidence-remote.json"), "utf8"));
 assert("M4 evidence carries remote attestation + trusted_timestamp (no private key embedded)",
   Boolean(remoteEv.attestation?.signature) && Boolean(remoteEv.trusted_timestamp?.signature) &&
@@ -269,14 +286,14 @@ const fetched = join(WORK, "root-fetch");
 mkdirSync(fetched, { recursive: true });
 for (const f of ["root-manifest.json", "attest.pub", "ts.pub", "exec-keys.json", "root.pub",
   "root-ca.crt", "attest.crt", "ts.crt", "root-leaf.crt", "root-ca.crl"]) {
-  run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
+  runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
 }
 const FETCH_FILES = ["root-manifest.json", "attest.pub", "ts.pub", "exec-keys.json", "root.pub",
   "root-ca.crt", "attest.crt", "ts.crt", "root-leaf.crt", "root-ca.crl"];
 // rotate/restore 会重签 CRL 与清单 → 重新拉取已登记的文件到 fetched
 const refetch = () => {
   for (const f of FETCH_FILES) {
-    run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
+    runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/${f}`, join(fetched, f)]);
   }
 };
 const mfPath = join(fetched, "root-manifest.json");
@@ -320,7 +337,7 @@ assert("M8 negative: injected keyring entry → artifact exec_keyring sha256/byt
 // M8 负例 4：B 轮换根密钥（root-key-2）→ 新清单不再被旧 pin 接受；恢复后重新 OK
 const rotRoot = ssh(`${REMOTE_BASE}/remote.sh rotate-root-key`);
 const newMfPath = join(WORK, "root-manifest-root2.json");
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, newMfPath]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, newMfPath]);
 const rvRotated = run("node", ["trustroot/root-manifest.mjs", "verify", newMfPath, "--root-pub", PIN_FILE]);
 assert("M8 negative: B rotated root key → new manifest rejected by the old pinned root key",
   rotRoot.status === 0 && rotRoot.out.includes("MARK_ROOT_ROTATED: root-key-2") &&
@@ -387,8 +404,8 @@ assert("M9 negative: tampered root manifest in PKI mode → signature INVALID",
 
 // M9 负例 4：B 轮换根 CA → 新证书链不再被旧 pin 接受；恢复后重新 OK
 const rotCa = ssh(`${REMOTE_BASE}/remote.sh rotate-ca`);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, join(WORK, "root-manifest-ca2.json")]);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(WORK, "attest-ca2.crt")]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, join(WORK, "root-manifest-ca2.json")]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(WORK, "attest-ca2.crt")]);
 const rvRotCa = run("node", ["trustroot/root-manifest.mjs", "verify", join(WORK, "root-manifest-ca2.json"), "--root-ca", PIN_CA]);
 const leafRotCa = run("node", ["trustroot/pki.mjs", "verify", join(WORK, "attest-ca2.crt"), "--ca", PIN_CA, "--pub", join(fetched, "attest.pub")]);
 assert("M9 negative: B rotated root CA → new cert chain rejected by the old pinned CA",
@@ -417,8 +434,8 @@ assert("M10 leaf cert verifies with CRL check (CERT OK, CRL checked)",
 
 // M10 负例 1：吊销 attest.crt → 证书验证 BROKEN（revoked）；旧 CRL 与新清单摘要不符
 const revoked = ssh(`${REMOTE_BASE}/remote.sh revoke-attest`);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-ca.crl`, join(WORK, "root-ca-revoked.crl")]);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, join(WORK, "root-manifest-revoked.json")]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-ca.crl`, join(WORK, "root-ca-revoked.crl")]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, join(WORK, "root-manifest-revoked.json")]);
 const crlRevoked = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--crl", join(WORK, "root-ca-revoked.crl"), "--pub", join(fetched, "attest.pub")]);
 const revokedDir = join(WORK, "root-fetch-revoked");
 mkdirSync(revokedDir, { recursive: true });
@@ -450,9 +467,9 @@ assert("M10 negative: attacker-signed CRL rejected (CRL signature / issuer check
 
 // M10 负例 3：吊销后根清单仍可用（signer 未吊销），但被吊销证书不能通过；重新签发 attest.crt → 重新 OK
 const reissued = ssh(`${REMOTE_BASE}/remote.sh reissue-attest`);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-ca.crl`, join(fetched, "root-ca.crl")]);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, mfPath]);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-ca.crl`, join(fetched, "root-ca.crl")]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-manifest.json`, mfPath]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
 const crlReissued = run("node", ["trustroot/pki.mjs", "verify", join(fetched, "attest.crt"), "--ca", PIN_CA, "--crl", join(fetched, "root-ca.crl"), "--pub", join(fetched, "attest.pub")]);
 const rvReissued = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--dir", fetched]);
 assert("M10 attest cert reissued (new serial, not in CRL) → CERT OK (CRL checked) + root manifest PKI verify OK",
@@ -467,7 +484,7 @@ const localPort = await new Promise((res) => {
   const srv = createServer();
   srv.listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => res(p)); });
 });
-const tunnel = spawn("ssh", [...SSH_OPTS, "-N", "-L", `127.0.0.1:${localPort}:127.0.0.1:18080`, REMOTE], { stdio: "ignore" });
+const tunnel = spawn("ssh", [...SSH_OPTS, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-N", "-L", `127.0.0.1:${localPort}:127.0.0.1:18080`, REMOTE], { stdio: "ignore" });
 const ocspUrl = `http://127.0.0.1:${localPort}`;
 const waitTunnel = async () => {
   for (let i = 0; i < 40; i++) {
@@ -502,7 +519,7 @@ assert("M11 negative: attacker CA as issuer → OCSP CHECK FAILED",
 
 // M11 重新签发 → OCSP GOOD
 const re3 = ssh(`${REMOTE_BASE}/remote.sh reissue-attest`);
-run("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/attest.crt`, join(fetched, "attest.crt")]);
 const ocspReissued = run("node", ["trustroot/ocsp.mjs", "check", join(fetched, "attest.crt"), "--ca", PIN_CA, "--url", ocspUrl]);
 assert("M11 attest cert reissued → OCSP GOOD again",
   re3.status === 0 && ocspReissued.status === 0 && /OCSP GOOD/.test(ocspReissued.out),
@@ -559,11 +576,11 @@ if (!existsSync(WITNESS_ADMIN_KEY)) {
 }
 const adminFp = (run("ssh-keygen", ["-lf", WITNESS_ADMIN_PUBKEY]).out.match(/\S+ \S+/) || [""])[0].split(" ")[1] || "";
 const sshAdmin = (cmd, opts = {}) => {
-  const r = run("ssh", [...SSH_OPTS, "-i", WITNESS_ADMIN_KEY, "-o", "IdentitiesOnly=yes", WITNESS_ROOT, cmd], opts);
+  const r = runSsh("ssh", [...SSH_OPTS, "-i", WITNESS_ADMIN_KEY, "-o", "IdentitiesOnly=yes", WITNESS_ROOT, cmd], opts);
   return { ...r, out: stripBanner(r.out) };
 };
-const adminReachable = () => run("ssh", [...SSH_OPTS, "-i", WITNESS_ADMIN_KEY, "-o", "IdentitiesOnly=yes", WITNESS_ROOT, "id -un"]).status === 0;
-const sharedRootReachable = () => run("ssh", [...SSH_OPTS, WITNESS_ROOT, "id -un"]).status === 0;
+const adminReachable = () => runSsh("ssh", [...SSH_OPTS, "-i", WITNESS_ADMIN_KEY, "-o", "IdentitiesOnly=yes", WITNESS_ROOT, "id -un"]).status === 0;
+const sharedRootReachable = () => runSsh("ssh", [...SSH_OPTS, WITNESS_ROOT, "id -un"]).status === 0;
 let adminBootstrapped = false;
 if (!adminReachable() && sharedRootReachable()) {
   // 首次：用共享密钥把 witness-admin 公钥装进 C 的 root（之后共享密钥会被移除）
@@ -575,7 +592,7 @@ if (!adminReachable() && sharedRootReachable()) {
     `grep -qxF '${adminPub}' /root/.ssh/authorized_keys || echo '${adminPub}' >> /root/.ssh/authorized_keys`,
     "echo MARK_ADMIN_BOOTSTRAP",
   ].join("\n");
-  const boot = run("ssh", [...SSH_OPTS, WITNESS_ROOT, "bash -s"], { input: bootScript });
+  const boot = runSsh("ssh", [...SSH_OPTS, WITNESS_ROOT, "bash -s"], { input: bootScript });
   adminBootstrapped = boot.status === 0 && stripBanner(boot.out).includes("MARK_ADMIN_BOOTSTRAP");
 }
 const adminReachable2 = adminReachable();
@@ -585,7 +602,7 @@ const witnessKeyDistinct = /^SHA256:/.test(witnessKeyFp) && witnessKeyFp !== bKe
 const witnessKeyMode = process.platform === "win32" || statPinMode(WITNESS_KEY) === "600";
 
 // 2) 首次 provisioning（root，仅创建 witness 用户 + 安装见证公钥 + 清掉旧 root 布局）
-const witnessReachable = () => stripBanner(run("ssh", [...SSH_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]).out).trim() === WITNESS_USER;
+const witnessReachable = () => stripBanner(runSsh("ssh", [...SSH_OPTS, "-i", WITNESS_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]).out).trim() === WITNESS_USER;
 let witnessProvisioned = false;
 if (!witnessReachable()) {
   const pub = readFileSync(WITNESS_PUBKEY, "utf8").trim();
@@ -608,7 +625,7 @@ const witnessReachable2 = witnessReachable();
 const witnessUid = sshW("id -u").out.trim();
 const witnessIsNonRoot = witnessReachable2 && witnessUid !== "0" && /^[0-9]+$/.test(witnessUid);
 // B 的 SSH 密钥（id_rsa）不能以 witness 身份登 C
-const bKeyAsWitness = run("ssh", [...SSH_OPTS, "-i", B_SSH_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]);
+const bKeyAsWitness = runSsh("ssh", [...SSH_BASE, ...NO_CTL, "-i", B_SSH_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]);
 const bKeyCannotWitness = bKeyAsWitness.status !== 0 && /Permission denied/i.test(bKeyAsWitness.out);
 // 见证密钥没有安装到 B（B 不能用见证密钥）
 const wKeyOnB = ssh(`grep -cF '${readFileSync(WITNESS_PUBKEY, "utf8").trim()}' /root/.ssh/authorized_keys 2>/dev/null || true`);
@@ -750,9 +767,9 @@ const remScript = [
 ].join("\n");
 // 已移除过就不再动（保留 pre-separation 备份）
 const rem = sharedLeftBefore === "0" ? { status: 0, out: "MARK_SHARED_REMOVED (already removed)" } : sshAdmin("bash -s", { input: remScript });
-const sharedRootAfter = run("ssh", [...SSH_OPTS, WITNESS_ROOT, "id -un"]);
+const sharedRootAfter = runSsh("ssh", [...SSH_BASE, ...NO_CTL, WITNESS_ROOT, "id -un"]);
 const sharedRootDenied = sharedRootAfter.status !== 0 && /Permission denied/i.test(sharedRootAfter.out);
-const sharedWitnessAfter = run("ssh", [...SSH_OPTS, "-i", B_SSH_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]);
+const sharedWitnessAfter = runSsh("ssh", [...SSH_BASE, ...NO_CTL, "-i", B_SSH_KEY, "-o", "IdentitiesOnly=yes", WITNESS, "id -un"]);
 const sharedWitnessDenied = sharedWitnessAfter.status !== 0 && /Permission denied/i.test(sharedWitnessAfter.out);
 const sharedLeftOnC = sshAdmin(`grep -cF '${sharedPub}' /root/.ssh/authorized_keys || true`).out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
 const adminOnB = ssh(`grep -cF '${readFileSync(WITNESS_ADMIN_PUBKEY, "utf8").trim()}' /root/.ssh/authorized_keys 2>/dev/null || true`).out.trim().split(/\r?\n/).filter(Boolean).pop() || "";
@@ -769,6 +786,75 @@ assert("M15 C's root is reachable only with the dedicated witness-admin key (dis
   `adminFp=${adminFp} reach=${adminStillWorks}`);
 assert("M15 witness-admin key is not authorized on B (B cannot use the admin key)",
   adminOnB === "0", `onB=${adminOnB}`);
+
+// ── M16: 根 CA 轮换的双 pin 过渡（next pin 带外登记 → 过渡期双 pin 验签 → 显式退役旧 pin）──
+const enrollBeforeM16 = readFileSync(ENROLL, "utf8");
+const rotCa2 = ssh(`${REMOTE_BASE}/remote.sh rotate-ca`);
+const nextCaPath = join(WORK, "next-root-ca.crt");
+runSsh("scp", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", ...CTL_OPTS, `${REMOTE}:${REMOTE_BASE}/trustroot/public/root-ca.crt`, nextCaPath]);
+const nextFpA = run("node", ["trustroot/pki.mjs", "fingerprint", nextCaPath]).out.trim();
+const nextFpB = ((ssh(`${REMOTE_BASE}/remote.sh root-ca-fingerprint`).out.match(/MARK_CA_FP:\s*(sha256:[0-9a-f]{64})/) || [])[1]) || "";
+assert("M16 B rotated the root CA (lume-root-ca-2) and A's next-pin fingerprint matches B's (out-of-band comparable)",
+  rotCa2.status === 0 && rotCa2.out.includes("MARK_CA_ROTATED: lume-root-ca-2") &&
+  /^sha256:[0-9a-f]{64}$/.test(nextFpA) && nextFpA === nextFpB && nextFpA !== fpA,
+  `rot=${rotCa2.status} A=${nextFpA} B=${nextFpB}`);
+
+// 过渡期登记：next pin 写入 enrollment（current 仍是旧 pin，两个都可校验）
+const enrollNext = run("node", ["trustroot/pki.mjs", "enroll", "--cert", nextCaPath, "--enrollment", ENROLL, "--as", "next"]);
+const rvNextEnroll = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", nextCaPath, "--enrollment", ENROLL, "--as", "next"]);
+const rvCurEnroll = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", PIN_CA, "--enrollment", ENROLL]);
+const enrollRec = JSON.parse(readFileSync(ENROLL, "utf8"));
+assert("M16 next pin registered in the enrollment record (current = old pin, next = new pin, both verifiable)",
+  enrollNext.status === 0 && enrollNext.out.includes("ENROLLED NEXT") &&
+  rvNextEnroll.status === 0 && rvNextEnroll.out.includes("ENROLLMENT OK") && /next/.test(rvNextEnroll.out) &&
+  rvCurEnroll.status === 0 && /current/.test(rvCurEnroll.out) &&
+  enrollRec.next?.fingerprint === nextFpA && enrollRec.fingerprint === fpA,
+  `${enrollNext.out.trim()} | ${rvNextEnroll.out.trim()} | ${rvCurEnroll.out.trim()}`);
+
+// 过渡期：旧 pin + 登记的 next pin 验新清单 → OK（pin=next，链 + 摘要 + CRL 全部通过）
+refetch();
+const rvDual = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--next-ca", nextCaPath, "--dir", fetched]);
+assert("M16 during rotation the new manifest verifies with the pinned old CA + the registered next pin (pin=next, chain + digests + CRL OK)",
+  rvDual.status === 0 && rvDual.out.includes("ROOT MANIFEST OK") && rvDual.out.includes("next pinned root CA") && rvDual.out.includes("pin=next"),
+  rvDual.out.trim());
+// 只用旧 pin（不带 --next-ca）仍然拒绝 → 必须显式登记 next pin
+const rvOnlyOld = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--dir", fetched]);
+assert("M16 negative: without the registered next pin the rotated manifest is still rejected by the old pin alone",
+  rvOnlyOld.status !== 0 && /CA binding does not match/.test(rvOnlyOld.out), rvOnlyOld.out.trim());
+// 负例：攻击者 CA 作为 next pin → 仍被拒（CA 绑定不符）
+const rvAttackerNext = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--next-ca", attackerCa, "--dir", fetched]);
+assert("M16 negative: attacker CA supplied as the next pin → ROOT MANIFEST BROKEN (CA binding does not match)",
+  rvAttackerNext.status !== 0 && /CA binding does not match/.test(rvAttackerNext.out), rvAttackerNext.out.trim());
+// 负例：篡改 enrollment 的 next 指纹 → ENROLLMENT BROKEN
+const badEnrollNext = join(WORK, "enrollment-next-tampered.json");
+const recBadNext = JSON.parse(readFileSync(ENROLL, "utf8"));
+recBadNext.next.fingerprint = "sha256:" + "0".repeat(64);
+writeFileSync(badEnrollNext, JSON.stringify(recBadNext, null, 2));
+const rvBadNext = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", nextCaPath, "--enrollment", badEnrollNext, "--as", "next"]);
+assert("M16 negative: tampered next-pin enrollment record → ENROLLMENT BROKEN",
+  rvBadNext.status !== 0 && /ENROLLMENT BROKEN/.test(rvBadNext.out) && /does not match/.test(rvBadNext.out), rvBadNext.out.trim());
+
+// 显式退役旧 pin：promote → current = 新 pin，旧指纹入 history
+const promote = run("node", ["trustroot/pki.mjs", "promote-enrollment", "--enrollment", ENROLL]);
+const promoted = JSON.parse(readFileSync(ENROLL, "utf8"));
+const rvOldAfterPromote = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", PIN_CA, "--enrollment", ENROLL]);
+const rvNewAfterPromote = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", nextCaPath, "--enrollment", ENROLL]);
+assert("M16 promote retires the old pin: new pin becomes current, old pin rejected, retired fingerprint kept in history",
+  promote.status === 0 && promote.out.includes("ENROLLMENT PROMOTED") && promoted.fingerprint === nextFpA && !promoted.next &&
+  Array.isArray(promoted.history) && promoted.history.some((h) => h.fingerprint === fpA) &&
+  rvOldAfterPromote.status !== 0 && /ENROLLMENT BROKEN/.test(rvOldAfterPromote.out) &&
+  rvNewAfterPromote.status === 0 && /ENROLLMENT OK/.test(rvNewAfterPromote.out),
+  `${promote.out.trim()} | old=${rvOldAfterPromote.status} new=${rvNewAfterPromote.status}`);
+
+// 恢复 B 的 CA 与 A 的 enrollment（本轮实验不改变真实 pin）
+ssh(`${REMOTE_BASE}/remote.sh restore-ca`);
+refetch();
+writeFileSync(ENROLL, enrollBeforeM16);
+const rvRestoredEnroll = run("node", ["trustroot/pki.mjs", "verify-enrollment", "--cert", PIN_CA, "--enrollment", ENROLL]);
+const rvBack = run("node", ["trustroot/root-manifest.mjs", "verify", mfPath, "--root-ca", PIN_CA, "--dir", fetched]);
+assert("M16 B's CA and A's enrollment restored → the original pinned CA verifies the manifest and enrollment OK again",
+  rvRestoredEnroll.status === 0 && /ENROLLMENT OK/.test(rvRestoredEnroll.out) && rvBack.status === 0 && /ROOT MANIFEST OK/.test(rvBack.out),
+  `${rvRestoredEnroll.out.trim()} | ${rvBack.out.trim()}`);
 
 // ── M2 复核：私钥分离（A 无 B 私钥；B 无 A 私钥；验证 bundle 无私钥）──
 const localHas = ["attest.key", "ts.key"].some(f => readFileSync(localKey, "utf8").includes(f));
@@ -844,9 +930,20 @@ const result = {
     witness_b_key_cannot_reach_c_at_all: sharedRootDenied && sharedWitnessDenied,
     witness_admin_key_separate: adminStillWorks && adminFp !== bKeyFp && adminFp !== witnessKeyFp,
     witness_admin_key_not_on_b: adminOnB === "0",
+    pin_rotation_next_registered: enrollNext.status === 0 && rvNextEnroll.status === 0 && rvCurEnroll.status === 0 && enrollRec.next?.fingerprint === nextFpA,
+    pin_rotation_dual_verify_ok: rvDual.status === 0 && /pin=next/.test(rvDual.out),
+    pin_rotation_old_pin_alone_rejected: rvOnlyOld.status !== 0 && /CA binding does not match/.test(rvOnlyOld.out),
+    pin_rotation_attacker_next_rejected: rvAttackerNext.status !== 0 && /CA binding does not match/.test(rvAttackerNext.out),
+    pin_rotation_tampered_next_enrollment_rejected: rvBadNext.status !== 0 && /ENROLLMENT BROKEN/.test(rvBadNext.out),
+    pin_rotation_promoted: promote.status === 0 && promoted.fingerprint === nextFpA && !promoted.next && Array.isArray(promoted.history) && promoted.history.some((h) => h.fingerprint === fpA),
+    pin_rotation_old_pin_retired_rejected: rvOldAfterPromote.status !== 0 && rvNewAfterPromote.status === 0,
+    pin_rotation_restored_ok: rvRestoredEnroll.status === 0 && rvBack.status === 0,
   },
-  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. The first-use root CA pin is additionally recorded in an enrollment file (fingerprint computed independently on both machines and compared out-of-band, persisted across runs; replacing the pinned cert or tampering the record is rejected). A third distinct physical machine (Alibaba Cloud ECS, a different cloud vendor from B) acts as an independent witness (M13): it pins B's root CA out-of-band into its own enrollment record, independently verifies B's root manifest + artifact digests + CRL against that pin, and signs a witness receipt (Ed25519, witness key only on C) binding the manifest sha256 / CA fingerprint / epoch; A verifies the receipt against C's pinned witness public key (tampered receipt / wrong witness key / tampered manifest / tampered artifact are all rejected). Credential separation (M14): the witness role runs on C as a dedicated non-root user (witness) with its own ed25519 SSH key (distinct from the key used for B), the witness key is not authorized on B, B's SSH key cannot authenticate as the witness user on C, and the witness key/dir/enrollment are owned by the witness user (0600/0700) rather than root. C's root no longer trusts the shared key (M15): it is authorized only for the dedicated witness-admin key (kept on A, distinct from B's key), and B's SSH key can no longer log in to C at all (root or witness); a backup of the pre-separation authorized_keys is kept on C. C is still administered by the same operator (the operator holds the witness, witness-admin and B keys), and C's copy of B's artifacts is couriered by A over SSH — this is not an independent third-party operator. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
+  honest_scope: "Two distinct physical machines (local macOS arm64 and Tencent Cloud Lighthouse Ubuntu x86_64), distinct OS kernels, distinct root/admin domains, distinct filesystems. Execution-host private key never leaves machine A; attestation and trusted-timestamp private keys never leave machine B; public trust roots are exchanged out-of-band over SSH/SCP; B's root-manifest (digests of attest.pub / ts.pub / exec-keys.json) is verified against a root public key pinned on A at first enrollment and persisted across runs, and in PKI mode (M9) B's root CA (ca.key, only on B) issues leaf certificates for attest / ts / root-manifest signing keys with validity windows, with the root CA certificate pinned on A and the signer certificate chained to it (openssl verify). The root pin is still trust-on-first-use over SSH. CRL-based revocation (M10): the CA database on B tracks issued leaf certificates and a CA-signed CRL (root-ca.crl, digest included in the root manifest) is checked with openssl verify -crl_check, so revoked leaf certificates are rejected (attacker-signed CRL rejected, stale CRL vs manifest rejected, reissued cert OK). An OCSP-style responder (M11) on B answers revocation queries online from the same CA database, bound to 127.0.0.1 only and reached through an SSH tunnel; responses are signed by the CA and verified against the pinned root CA. There is no public OCSP endpoint (no TLS termination / OCSP stapling) and no third-party CA. The first-use root CA pin is additionally recorded in an enrollment file (fingerprint computed independently on both machines and compared out-of-band, persisted across runs; replacing the pinned cert or tampering the record is rejected). Root CA rotation (M16) has an explicit dual-pin ceremony: after an out-of-band fingerprint comparison of the new CA, the next pin is registered in the enrollment record, the new manifest verifies with the pinned old CA plus the registered next pin (reported as pin=next; the old pin alone still rejects it, and an attacker CA supplied as next pin is rejected), and promote-enrollment retires the old pin (its fingerprint is kept in history) — the previous pin stops verifying once promoted. A third distinct physical machine (Alibaba Cloud ECS, a different cloud vendor from B) acts as an independent witness (M13): it pins B's root CA out-of-band into its own enrollment record, independently verifies B's root manifest + artifact digests + CRL against that pin, and signs a witness receipt (Ed25519, witness key only on C) binding the manifest sha256 / CA fingerprint / epoch; A verifies the receipt against C's pinned witness public key (tampered receipt / wrong witness key / tampered manifest / tampered artifact are all rejected). Credential separation (M14): the witness role runs on C as a dedicated non-root user (witness) with its own ed25519 SSH key (distinct from the key used for B), the witness key is not authorized on B, B's SSH key cannot authenticate as the witness user on C, and the witness key/dir/enrollment are owned by the witness user (0600/0700) rather than root. C's root no longer trusts the shared key (M15): it is authorized only for the dedicated witness-admin key (kept on A, distinct from B's key), and B's SSH key can no longer log in to C at all (root or witness); a backup of the pre-separation authorized_keys is kept on C. C is still administered by the same operator (the operator holds the witness, witness-admin and B keys), and C's copy of B's artifacts is couriered by A over SSH — this is not an independent third-party operator. Transport authenticity still relies on SSH host/user keys (not a hardware trust root / PKI / HSM), and the remote verifier is isolated by OS namespaces (unshare -n + nobody), not a hardware TEE.",
 };
+for (const host of [REMOTE, WITNESS, WITNESS_ROOT]) {
+  spawnSync("ssh", ["-o", "ControlPath=" + SSH_CTL, "-O", "exit", host], { stdio: "ignore" });
+}
 mkdirSync(join(HERE, "evidence", "cross-machine"), { recursive: true });
 writeFileSync(join(HERE, "evidence", "cross-machine", "result.json"), JSON.stringify(result, null, 2));
 console.log(`\n${pass} passed, ${fail} failed`);

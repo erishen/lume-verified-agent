@@ -27,7 +27,8 @@
  *   node trustroot/root-manifest.mjs keygen -k <root.key> -p <root.pub>
  *   node trustroot/root-manifest.mjs create --dir <public-dir> --key <root.key> [--key-id root-key-1] [--epoch N] [--signer-cert <root-leaf.crt> --ca-cert <ca.crt>] [-o root-manifest.json]
  *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-pub <root.pub> [--dir <public-dir>]
- *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-ca <ca.crt> [--at <epoch>] [--crl <crl.pem>] [--dir <public-dir>]
+ *   node trustroot/root-manifest.mjs verify <root-manifest.json> --root-ca <ca.crt> [--next-ca <ca.crt>] [--at <epoch>] [--crl <crl.pem>] [--dir <public-dir>]
+ *      --next-ca：根 CA 轮换过渡期登记的 next pin——清单 CA 绑定匹配 next pin 时用它校验（输出 pin=next）
  *   exit 0 = ROOT MANIFEST OK；2 = BROKEN / 参数错误
  */
 import { generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, X509Certificate } from "node:crypto";
@@ -150,10 +151,11 @@ if (isMain && cmd === "verify") {
   const pubFile = arg("--root-pub", "");
   const caFile = arg("--root-ca", "");
   const crlArg = arg("--crl", "");
+  const nextCaFile = arg("--next-ca", "");
   const dir = arg("--dir", "");
   const atArg = arg("--at", "");
   if (!mf || (!pubFile && !caFile)) {
-    console.error("usage: node trustroot/root-manifest.mjs verify <root-manifest.json> --root-pub <root.pub> | --root-ca <ca.crt> [--at <epoch>] [--dir <public-dir>]");
+    console.error("usage: node trustroot/root-manifest.mjs verify <root-manifest.json> --root-pub <root.pub> | --root-ca <ca.crt> [--next-ca <ca.crt>] [--at <epoch>] [--dir <public-dir>]");
     process.exit(2);
   }
   let manifest;
@@ -163,9 +165,15 @@ if (isMain && cmd === "verify") {
   if (manifest.schema !== ROOT_MANIFEST_SCHEMA) {
     console.log(`ROOT MANIFEST BROKEN (unsupported schema: ${manifest.schema})`); process.exit(2);
   }
+  let pinMode = "current";
   if (caFile) {
     // PKI 模式：signer_cert 链到 pin 的根 CA（含有效期）→ 证书公钥验签
-    const caPem = readFileSync(caFile, "utf8");
+    let caPem = readFileSync(caFile, "utf8");
+    // 根 CA 轮换过渡期：清单 CA 绑定不匹配 current pin 时，尝试已登记的 next pin
+    if (manifest.pki?.ca_cert_sha256 !== certDerSha256(caPem) && nextCaFile) {
+      const nextPem = readFileSync(nextCaFile, "utf8");
+      if (manifest.pki?.ca_cert_sha256 === certDerSha256(nextPem)) { caPem = nextPem; pinMode = "next"; }
+    }
     const signer = manifest.pki?.signer_cert;
     if (!signer) {
       console.log("ROOT MANIFEST BROKEN (no PKI signer_cert in manifest)"); process.exit(2);
@@ -207,7 +215,10 @@ if (isMain && cmd === "verify") {
       }
     }
   }
-  console.log(`ROOT MANIFEST OK — epoch=${manifest.epoch} root_key_id=${manifest.root_key_id} artifacts=${Object.keys(manifest.artifacts || {}).length} (${caFile ? "PKI: signer cert chained to pinned root CA" : "ed25519 verified against pinned root public key"})`);
+  const mode = caFile
+    ? (pinMode === "next" ? "PKI: signer cert chained to next pinned root CA (rotation)" : "PKI: signer cert chained to pinned root CA")
+    : "ed25519 verified against pinned root public key";
+  console.log(`ROOT MANIFEST OK — epoch=${manifest.epoch} root_key_id=${manifest.root_key_id} artifacts=${Object.keys(manifest.artifacts || {}).length} (${mode}${pinMode === "next" ? " pin=next" : ""})`);
   process.exit(0);
 }
 
