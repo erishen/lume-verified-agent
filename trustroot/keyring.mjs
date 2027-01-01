@@ -43,9 +43,12 @@ if (cmd === "init") {
   const k = loadKeys();
   if (Object.keys(k.keys).length) { console.error("keyring already initialized"); process.exit(1); }
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const keyId = "attest-key-1";
+  // --prefix / --name 让同一套轮换/撤销机制也管理执行宿主密钥（默认 attest-key / attest）
+  const prefix = arg("--prefix", "attest-key");
+  const name = arg("--name", "attest");
+  const keyId = `${prefix}-1`;
   const keydir = arg("--keydir", join(HERE, "build"));
-  const priv = join(keydir, "attest.key"), pub = join(keydir, "attest.pub");
+  const priv = join(keydir, `${name}.key`), pub = join(keydir, `${name}.pub`);
   mkdirSync(keydir, { recursive: true });
   writeFileSync(priv, privateKey.export({ type: "pkcs8", format: "pem" }));
   writeFileSync(pub, publicKey.export({ type: "spki", format: "pem" }));
@@ -62,9 +65,11 @@ if (cmd === "rotate") {
   if (oldId) { k.keys[oldId].status = "rotated"; k.keys[oldId].rotated_at = new Date().toISOString(); }
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const n = Object.keys(k.keys).length + 1;
-  const newId = `attest-key-${n}`;
+  const prefix = arg("--prefix", "attest-key");
+  const name = arg("--name", "attest");
+  const newId = `${prefix}-${n}`;
   const keydir = arg("--keydir", join(HERE, "build"));
-  const priv = join(keydir, "attest.key"), pub = join(keydir, "attest.pub");
+  const priv = join(keydir, `${name}.key`), pub = join(keydir, `${name}.pub`);
   writeFileSync(priv, privateKey.export({ type: "pkcs8", format: "pem" }));
   writeFileSync(pub, publicKey.export({ type: "spki", format: "pem" }));
   chmodSync(priv, 0o600);

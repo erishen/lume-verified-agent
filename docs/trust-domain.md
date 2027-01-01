@@ -83,3 +83,17 @@
 **结果（16/16 断言）**：X1 执行宿主容器 + `/pubkey` 可达；X2 网关经 HTTP 完成自主闭环（verify REJECT → 修复 → PASS → execute `mean = 27.5`）；X3 回执 `host=execution-host-container`、seq 与网关观察一致、`execution_receipt_bound=true`、公钥与带外 `/pubkey` 一致；X4 网关未生成签名私钥；X5 `verify-receipt --pub` → **RECEIPT OK**；X6 篡改执行记录 → **RECEIPT BROKEN**；X7 `verify-contract` CONTRACT INTACT + `evaluate-plugins --task autonomous-loop` ACCEPT。
 
 **诚实口径**：执行宿主与网关/验证侧是不同容器管理域（文件系统/网络/UID/密钥分离），但仍在同一宿主内核——**不是独立物理机器**；跨物理机器的执行宿主部署仍需真实多机。产物 `evidence/execution-host-domain/result.json`，脚本 `scripts/test-execution-host-domain.mjs`。
+
+## 6. 执行宿主密钥轮换 / 撤销（带外 keyring，2027-01-01，`make demo-exec-key-rotation`）
+
+把密钥轮换/撤销机制从 attestation 密钥扩展到**执行宿主签名密钥**（`docs/trust-domain.md` 边界「执行宿主公钥带外分发/轮换」）：
+
+| 机制 | 说明 |
+|---|---|
+| **keyring 命名空间** | `trustroot/keyring.mjs --prefix exec-host-key --name exec-host`：同一套 active/rotated/revoked 状态机，独立 key_id 命名空间（`exec-host-key-N`）与密钥文件 |
+| **回执 key_id** | 网关 `--exec-key-id`（执行宿主 `--key-id`）写入 `receipt.key_id` |
+| **验证侧 keyring 信任根** | `attestation/verify-receipt.mjs --keyring <keys.json>`：按 `receipt.key_id` 查注册表，**只信任 status=active**（rotated / revoked / unknown → RECEIPT BROKEN）；`--pub` 直接公钥模式保留向后兼容 |
+
+**结果（13/13 断言）**：K1 keyring init → `exec-host-key-1` active；K2 网关 key-1 签回执 → `--keyring` RECEIPT OK；K3 rotate → key-1 rotated / key-2 active；K4 旧回执（key-1）→ RECEIPT BROKEN（rotated 不受信）；K5 新回执（key-2）→ RECEIPT OK；K6 revoke key-2 → RECEIPT BROKEN；K7 未知 key_id → RECEIPT BROKEN；K8 `--pub` 模式向后兼容。
+
+**诚实口径**：keyring 文件在本地（带外信任根）；**跨机器分发/同步 keyring 仍是后续**（需真实多机/配置分发）。产物 `evidence/exec-key-rotation/result.json`，脚本 `scripts/test-exec-key-rotation.mjs`。

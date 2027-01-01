@@ -21,6 +21,7 @@ const argv = process.argv.slice(2);
 const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 const keyFile = arg("--key");
 const pubFile = arg("--pub");
+const keyId = arg("--key-id") || "exec-host-key-1";
 const port = parseInt(arg("--port") || "8736", 10);
 const host = arg("--host") || "127.0.0.1";
 if (!keyFile || !pubFile || !existsSync(keyFile) || !existsSync(pubFile)) {
@@ -54,7 +55,7 @@ function execute(body) {
     executed_at: new Date().toISOString(),
     host: "execution-host-container",
   };
-  const receipt = signExecutionReceipt(priv, pub, payload);   // 私钥只在执行宿主进程
+  const receipt = signExecutionReceipt(priv, pub, payload, keyId);   // 私钥只在执行宿主进程
   return { stdout, exit, ...(error ? { error } : {}), receipt };
 }
 

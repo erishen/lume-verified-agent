@@ -133,6 +133,8 @@
 
 ✅（2027-01-01 **更广泛的独立 Oracle 验收**，`make demo-oracle-broadening`，10/10 断言）：第二任务夹具 `data/raw/sales_with_returns.csv`（units 含退货负值 -30）+ 双 Oracle（`numeric-metrics` 范围约束 + **跨语言 `python-oracle`**：`evaluator/oracles/sales_oracle.py` 用 python3 独立读 CSV 过滤负值重算 `mean_units`）；`evaluator/acceptance-sales.json`（spec_sha256 自哈希）+ `tasks.json` 注册 `sales-analysis`；篡改证据输出 → REJECT（双 Oracle 均不通过）、篡改验收规格 → REJECT（spec_sha256 MISMATCH）。脚本 `scripts/test-oracle-broadening.mjs`，产物 `evidence/oracle-broadening/result.json`。**诚实口径**：第二个独立构造的参考任务夹具，证明验收机制可跨夹具/跨语言 Oracle 泛化，不代表任意真实任务被接受。
 
+✅（2027-01-01 **执行宿主密钥轮换/撤销**，`make demo-exec-key-rotation`，13/13 断言）：`trustroot/keyring.mjs` 扩展 `--prefix/--name` 到 `exec-host-key-*` 命名空间（active/rotated/revoked）；网关 `--exec-key-id` 写入 `receipt.key_id`；`attestation/verify-receipt.mjs --keyring` 按 key_id 查注册表只信任 active（rotated/revoked/unknown → RECEIPT BROKEN），`--pub` 直接公钥模式保留。脚本 `scripts/test-exec-key-rotation.mjs`，产物 `evidence/exec-key-rotation/result.json`。**诚实口径**：keyring 本地带外信任根，跨机器分发/同步仍是后续。
+
 **第三方 Replay（独立环境复核，评审 P2）**：当前 Replay 是受控同环境重放（RP-1），跨机器 / 跨版本位级一致未保证。目标：第三方在**独立环境**重放执行并复核 Evidence。与信任域分离同属「验证机制本身可信」的演进。✅（2026-12-31：`replay/third-party-verify.mjs`——用第三方自己的 lume-core 构建（lume-core-asan 0.17.1，区别于主构建 0.17.5）重放 evidence.source，验证**执行产物位级一致**（stdout_sha256/gate_verdict/exit 复现）；`make demo-replay-third-party`（独立构建位级一致复现 OK）+ `demo-replay-third-party-reject`（篡改输出 → 第三方 MISMATCH）全绿。仍非完整容器镜像/依赖封闭的独立环境，属后续演进。）
 
 **L2b / TEE 不优先（评审 P3）**：在真实外部 Agent 接入、跨语言契约、独立验收（P0 / P1 / P2）未完全闭环前，**不投入 TEE / 远程证明**——评审明确：继续堆叠硬件信任机制边际收益不高。L2a 签名预言机已是当前合理上限。

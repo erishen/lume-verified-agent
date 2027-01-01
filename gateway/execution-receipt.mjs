@@ -26,11 +26,11 @@ export function ensureExecKey(keyFile, pubFile) {
   return { priv: readFileSync(keyFile, "utf8"), pub: readFileSync(pubFile, "utf8") };
 }
 
-export function signExecutionReceipt(privPem, pubPem, payload) {
+export function signExecutionReceipt(privPem, pubPem, payload, keyId = "exec-host-key-1") {
   const full = { schema: "lume-execution-receipt/1", tool: "execute", ...payload };
   return {
     algo: "ed25519-execution-receipt",
-    key_id: "exec-host-key-1",
+    key_id: keyId,
     host: full.host,
     public_key: pubPem,
     payload: full,

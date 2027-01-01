@@ -42,6 +42,7 @@ const execPubFile = resolve(HERE, arg("--exec-pub", "build/exec-host.pub"));
 // 执行宿主独立管理域（容器/独立机器）：execute 经 HTTP 调用执行宿主，回执由执行宿主私钥签名；
 // 未设置时退回本地执行宿主签名（向后兼容）。
 const execHostUrl = arg("--exec-host-url", "");
+const execKeyId = arg("--exec-key-id", "exec-host-key-1");
 const schemaPath = resolve(HERE, "contracts", "tool-call.schema.json");
 const PROTOCOL_VERSION = "2025-03-26";
 const SCHEMA_ID = "lume-unified-tool-call/1";
@@ -283,7 +284,7 @@ async function handle(req) {
         gate_verdict: lastGateVerdict,
         executed_at: new Date().toISOString(),
         host: "gateway-tool-host",
-      });
+      }, execKeyId);
     }
   }
   appendFileSync(sessionFile, JSON.stringify(record) + "\n");

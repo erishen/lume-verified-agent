@@ -673,6 +673,9 @@ attack log inside Evidence**:
   （`data/raw/sales_with_returns.csv`，units 含退货负值 -30）+ 双 Oracle（`numeric-metrics` 范围约束 +
   **跨语言 `python-oracle`** 用 python3 独立重算 `mean_units`）；`evaluator/acceptance-sales.json`
   （spec_sha256 自哈希）+ `tasks.json` 注册 `sales-analysis`；篡改输出 / 篡改规格均 REJECT。
+- **执行宿主密钥轮换/撤销（2027-01-01）**：`make demo-exec-key-rotation`——`trustroot/keyring.mjs` 扩展到
+  `exec-host-key-*` 命名空间（active/rotated/revoked）；`verify-receipt --keyring` 只信任 active 密钥
+  （rotated/revoked/unknown → RECEIPT BROKEN）；`--pub` 直接公钥模式保留。见 `docs/trust-domain.md` §6。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
 
