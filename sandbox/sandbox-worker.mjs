@@ -33,7 +33,10 @@ if (!reqFile || !existsSync(reqFile)) {
   process.exit(2);
 }
 const req = JSON.parse(readFileSync(reqFile, "utf8"));
-const ALLOW_ROOTS = [join(HERE, "data"), join(HERE, "programs"), join(HERE, "build")];
+// 服务端运维配置：额外路径根（网关 --allow-root 传入；请求文件里的 path 仍受白名单约束，客户端不可指定根）
+const extraRoots = [];
+for (let i = 0; i < argv.length; i++) if (argv[i] === "--allow-root" && argv[i + 1]) extraRoots.push(resolve(argv[i + 1]));
+const ALLOW_ROOTS = [join(HERE, "data"), join(HERE, "programs"), join(HERE, "build"), ...extraRoots];
 const ENV_ALLOWLIST = ["PATH", "LANG"];
 const LIMITS = { cpu_seconds: 1, file_mb: 1, wall_ms: 3000, max_stdout_bytes: 65536,
                  memory_limit: "container-only (docker --memory 256m)" };
@@ -143,7 +146,7 @@ const result = {
   allowed, denied_attempts: denied,
   isolation: {
     level: "native-restricted-worker",
-    path_allowlist: ALLOW_ROOTS.map(p => p.replace(HERE, ".")),
+    path_allowlist: ALLOW_ROOTS.map(p => p.startsWith(HERE + "/") ? "." + p.slice(HERE.length) : p),
     env_allowlist: ENV_ALLOWLIST,
     secret_guard: "sandbox/secret-guard.mjs (opaque capability token, no plaintext key in worker)",
   },

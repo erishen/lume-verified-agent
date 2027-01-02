@@ -500,7 +500,7 @@ CRL 文件；本深化让第三方通过 HTTP **在线**查询证书状态，并
 
 - **受限 Worker**（`sandbox/sandbox-worker.mjs`，`LUME_SANDBOX=1`）：四道边界——
   ① 环境白名单（只传 `PATH`/`LANG`，清除宿主 `*_KEY`/`*_TOKEN`/`*_SECRET`）；
-  ② 路径白名单（`data/`/`programs/`/`build/`，拒绝 `..` 逃逸）；
+  ② 路径白名单（`data/`/`programs/`/`build/`，拒绝 `..` 逃逸；运维可用网关 `--allow-root <dir>` 扩展，客户端请求不能指定路径根）；
   ③ 资源限制（`RLIMIT_CPU` / `RLIMIT_FSIZE` + 墙钟超时 + 输出上限）；
   ④ **Secret Isolation**（`sandbox/secret-guard.mjs` 唯一读取明文密钥，
   Worker 只收一次性不透明 capability token，签名委托守卫）。审计写入

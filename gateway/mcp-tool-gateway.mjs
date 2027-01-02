@@ -13,13 +13,14 @@
  * 用法: node gateway/mcp-tool-gateway.mjs --session build/mcp-session.jsonl
  *       [--evidence evidence/mcp-gateway.json] [--verified-program build/external-program.json]
  *       [--policy allow-read-analyze] [--stack claude-code-like]
+ *       [--allow-root <dir>]...  # 运维配置：扩展沙箱路径白名单（默认仅 data/ programs/ build/；客户端不可指定）
  *
  * 诚实口径：MCP-compatible 参考网关（stdio），非完整 MCP SDK / 生产网关；
  * 工具宿主为受限参考实现，容器/WASI 沙箱属于 P4。
  */
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { collectEvidence } from "./evidence-collector.mjs";
@@ -28,6 +29,9 @@ import { applyTrustroot } from "./trustroot-apply.mjs";
 
 const HERE = dirname(dirname(new URL(import.meta.url).pathname).replace(/^\/+/, "/"));
 const argv = process.argv.slice(2);
+// 服务端运维配置：额外允许的沙箱路径根（可重复；客户端请求无法指定路径根）
+const allowRoots = [];
+for (let i = 0; i < argv.length; i++) if (argv[i] === "--allow-root" && argv[i + 1]) allowRoots.push(resolve(argv[i + 1]));
 const arg = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
 const sessionFile = resolve(HERE, arg("--session", join(HERE, "build", "mcp-session.jsonl")));
 const evidenceFile = resolve(HERE, arg("--evidence", join(HERE, "evidence", "mcp-gateway.json")));
@@ -177,7 +181,7 @@ function lumeDataSchema() {
     const vals = splitValues(m[3].slice(1, -1));
     exports.push({ name: m[1], type: m[2].trim(), rows: vals.length, preview: vals.slice(0, 3) });
   }
-  return { path: lumeDataFile.slice(HERE.length + 1), sha256: sha(raw), exports };
+  return { path: relative(HERE, lumeDataFile), sha256: sha(raw), exports };
 }
 
 // 受限工具宿主：真实文件读 / 写 / 结构校验 / python3 执行
@@ -300,9 +304,11 @@ function hostExec(p) {
       // 下沉 P4 受限 Worker：环境白名单 + 路径白名单 + RLIMIT_CPU/FSIZE + 墙钟超时 + stdout 上限
       const sbReq = join(HERE, "build", "sandbox-request-lume.json");
       const sbOut = join(HERE, "build", "sandbox-lume-result.json");
+      mkdirSync(dirname(sbReq), { recursive: true });
       writeFileSync(sbReq, JSON.stringify({ action: "run_lume", tool: "execute", path: lumeSourceFile }));
       const sr = spawnSync("node", [join(HERE, "sandbox", "sandbox-worker.mjs"),
-        "--request", sbReq, "--lume-bin", LUME_BIN, "-o", sbOut], { encoding: "utf8", cwd: HERE });
+        "--request", sbReq, "--lume-bin", LUME_BIN, "-o", sbOut,
+        ...allowRoots.flatMap(r => ["--allow-root", r])], { encoding: "utf8", cwd: HERE });
       let audit = null;
       try { audit = JSON.parse(readFileSync(sbOut, "utf8")); } catch { /* worker failed */ }
       const sandboxSummary = audit ? { action: audit.action, tool: audit.tool, allowed: audit.allowed,

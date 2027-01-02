@@ -611,7 +611,8 @@ execution boundary**:
 
 - **Restricted worker** (`sandbox/sandbox-worker.mjs`, `LUME_SANDBOX=1`): four boundaries —
   ① environment allowlist (only `PATH`/`LANG`; host `*_KEY`/`*_TOKEN`/`*_SECRET` cleared);
-  ② path allowlist (`data/` / `programs/` / `build/`; `..` escapes refused);
+  ② path allowlist (`data/` / `programs/` / `build/`; `..` escapes refused; operator-side
+     extension via gateway `--allow-root <dir>` — client requests can never add roots);
   ③ resource limits (`RLIMIT_CPU` / `RLIMIT_FSIZE` + wall-clock timeout + output cap);
   ④ **Secret Isolation** (`sandbox/secret-guard.mjs` is the sole reader of plaintext keys;
   the worker holds only a one-time opaque capability token and delegates signing).
