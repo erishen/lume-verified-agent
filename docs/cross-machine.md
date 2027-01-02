@@ -135,4 +135,4 @@
 - **仍未达成（见证者）**：C 与 A/B 仍是**同一运维者**（同一人持有 witness / witness-admin / B 三把密钥），C 拿到的 B 工件由 A 经 SSH 中转——不是独立第三方运维者；C 的见证密钥与 pin 也是首次带外登记（TOFU）。
 - **上一轮强化**：B 的信任根文件不再「经 SSH 拿到即信任」——`root-manifest.json` 由 B 的根私钥签名，A 用**首次带外登记并持久化**的 `root.pub` 验签 + 核对摘要；清单被改写、注入 keyring 条目、错误 pin、根密钥轮换均被拒。
 - **仍未达成**：根公钥 pin 是**首次登记（TOFU）**——首次 pin 本身仍经 SSH 带外完成，无独立 PKI 证书链 / 硬件信任根 / HSM；跨机传输的真实性仍依赖 **SSH 主机/用户密钥**（非硬件信任根 / 独立 PKI / HSM）；远端隔离基于 **OS 命名空间**（`unshare -n` + nobody），不是硬件 TEE；B 的信任根私钥由同一运维者通过 SSH 管理，不引入独立第三方运维者。
-- **可复现**：在业务低峰运行 `make demo-cross-machine`（默认 `root@B_HOST`，可 `--remote user@host` 覆盖；见证者默认 `witness@C_HOST`，可 `LUME_WITNESS_HOST` 覆盖）；脚本只在 `/opt/lume-crossmachine` 下操作，不触碰已有容器与服务。
+- **可复现**：在业务低峰运行 `make demo-cross-machine`（B 侧主机用 `--remote user@host` 或环境变量 `LUME_REMOTE_HOST` 指定；见证者主机用 `LUME_WITNESS_HOST` 指定）；脚本只在 `/opt/lume-crossmachine` 下操作，不触碰已有容器与服务。

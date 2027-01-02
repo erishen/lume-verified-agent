@@ -38,7 +38,7 @@
  *      根清单 + 工件摘要 + CRL 并签见证回执（manifest sha256 / CA 指纹 / epoch），A 用 C 的 pin 公钥验回执；
  *      负例：篡改回执 / 错误见证公钥 / 篡改清单 / 篡改工件 → BROKEN / REJECTED
  *
- * 用法: node scripts/test-cross-machine.mjs [--remote root@B_HOST]
+ * 用法: node scripts/test-cross-machine.mjs [--remote user@host]（或环境变量 LUME_REMOTE_HOST；B 侧主机需显式指定）
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -50,7 +50,7 @@ import { dirname, join, resolve } from "node:path";
 const HERE = resolve(dirname(new URL(import.meta.url).pathname), "..");
 const argv = process.argv.slice(2);
 const ri = argv.indexOf("--remote");
-const REMOTE = ri >= 0 ? argv[ri + 1] : "root@B_HOST";
+const REMOTE = ri >= 0 ? argv[ri + 1] : (process.env.LUME_REMOTE_HOST || "root@B_HOST");
 const WORK = join(HERE, "build", "cross-machine");
 const BUNDLE = join(WORK, "bundle");
 const REMOTE_BASE = "/opt/lume-crossmachine";
