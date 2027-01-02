@@ -33,7 +33,10 @@ node evaluator/evaluate-plugins.mjs <evidence.json> --task my-task
 | `--metric "name=op:value"` | `numeric-metrics` 断言；`op` ∈ `eq` / `gt` / `lt` / `range:min:max`；可重复 |
 | `--recompute "name=op:COLUMN[:round]"` | 独立重算（`independent-recompute` 插件）；`op` ∈ `count` / `sum` / `mean` / `min` / `max`；可重复 |
 | `--group "BY_COL:VALUE_COL"` | 分组聚合逐行比对（默认格式 `{group}: {count} items, {sum} units`） |
-| `--group-format "<fmt>"` | 自定义分组行格式，支持 `{group}` `{count}` `{sum}` `{min}` `{max}` |
+| `--filter "COLUMN:op:value"` | 独立过滤异常行（`gt/ge/lt/le/eq/ne`），作用于 `--recompute` / `--group` |
+| `--derive "NAME=op:LEFT:RIGHT"` | 独立派生列（`mul/add/sub/div`），可被 `--recompute` / `--group` 引用，如 `REVENUE=mul:PRICE:UNITS` |
+| `--line "exact line"` | 报告行精确匹配（`text-lines` 插件），如 `top_category = Online`；可重复 |
+| `--group-format "<fmt>"` | 自定义分组行格式，支持 `{group}` `{count}` `{sum}` `{min}` `{max}` `{mean}` |
 | `--tolerance <n>` | 数值指标默认容差（默认 `0.01`） |
 | `--criteria-id` / `--version` / `--source` / `--task-desc` / `--description` | 规格元数据 |
 | `--plugin "module[:configJSON]"` | 追加独立插件（可重复），如 `python-oracle:{"data":"...","oracle":"evaluator/oracles/sales_oracle.py","metric_map":{"mean":"mean_units"}}` |
@@ -87,13 +90,14 @@ node scripts/acceptance-hash.mjs evaluator/acceptance-foo.json --write
 | 业务约束（如 MAE ≤ 4.0、单价区间） | `domain-rules`（配置化） |
 | 独立数据源交叉验证（另一份数据） | `oracle-diff`（配置化） |
 | 跨语言独立 oracle（python3 重算） | `python-oracle` + `evaluator/oracles/*.py` |
+| 报告行精确匹配（非数值输出） | `text-lines`（`--line` 追加） |
 | 领域专属计算（如能源回测指标） | 写独立插件 `evaluator/plugins/<name>.mjs`（接口见 `evaluator/PLUGIN-API.md`） |
 
 ## 已验证（`make demo-acceptance-template`）
 
 `scripts/test-acceptance-template.mjs` 11 条断言：脚手架生成 → 体检通过 → 正确 evidence ACCEPT（独立重算 + 3 组分组行）→ 指标错误 REJECT → 篡改规格不重签被 `check-acceptance` 与 `evaluate-plugins` 双重拦截 → `acceptance-hash --write` 重签后恢复 → 注册表全量体检通过。
 
-仓库内置示例任务：`sample-declarative`（`evaluator/acceptance-sample-declarative.json`，基于 `data/sample.lume`）。
+仓库内置示例任务：`sample-declarative`（`evaluator/acceptance-sample-declarative.json`，基于 `data/sample.lume`）；应用任务 `lume-inventory-clean`（`--filter`）与 `lume-orders-revenue`（`--derive` + `--line` + `--group-format`）均由本模板生成。
 
 ## 诚实边界
 

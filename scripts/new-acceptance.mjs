@@ -11,6 +11,8 @@
  *                   | "name=min:COLUMN" | "name=max:COLUMN"                            （independent-recompute）
  *       --group     "CATEGORY_COL:VALUE_COL" [--group-format "{group}: {count} items, {sum} units"]
  *       --filter    "QUANTITY:gt:0"            （独立过滤：排除异常行，作用于 --recompute / --group）
+ *       --derive    "REVENUE=mul:PRICE:UNITS"  （独立派生列：mul|add|sub|div，可被 --recompute / --group 引用）
+ *       --line      "top_category = Online"    （报告行精确匹配，text-lines 插件，可重复）
  *       --data      "data/generated/sales.lume"                                        （独立数据源）
  *
  * 用法示例：
@@ -70,7 +72,8 @@ if (metricArgs.length) {
 // ── independent-recompute：声明式独立重算 + 分组聚合 ──
 const recomputeArgs = flags("--recompute");
 const groupArg = arg("--group", "");
-if (recomputeArgs.length || groupArg || arg("--filter", "")) {
+const deriveArgs = flags("--derive");
+if (recomputeArgs.length || groupArg || arg("--filter", "") || deriveArgs.length) {
   if (!dataPath) throw new Error("--data <module> is required with --recompute / --group");
   const cfg = { data: dataPath, tolerance: Number(arg("--tolerance", "0.01")) };
   if (recomputeArgs.length) {
@@ -91,12 +94,27 @@ if (recomputeArgs.length || groupArg || arg("--filter", "")) {
     if (!["gt", "ge", "lt", "le", "eq", "ne"].includes(op)) throw new Error(`invalid --filter op '${op}'`);
     cfg.filter = { column: column.trim(), op, value: Number(value) };
   }
+  if (deriveArgs.length) {
+    cfg.derive = deriveArgs.map(spec => {
+      const [name, expr] = spec.split("=");
+      const [op, left, right] = (expr || "").split(":");
+      if (!name || !op || !left || !right) throw new Error(`invalid --derive '${spec}' (expected NAME=op:LEFT:RIGHT)`);
+      if (!["mul", "add", "sub", "div"].includes(op)) throw new Error(`invalid --derive op '${op}'`);
+      return { name: name.trim(), op, left: left.trim(), right: right.trim() };
+    });
+  }
   if (groupArg) {
     const [by, value] = groupArg.split(":");
     if (!by || !value) throw new Error(`invalid --group '${groupArg}' (expected BY_COL:VALUE_COL)`);
     cfg.group = { by, value, format: arg("--group-format", "{group}: {count} items, {sum} units") };
   }
   plugins.push({ module: "independent-recompute", config: cfg });
+}
+
+// ── text-lines：报告行精确匹配（--line "..."，可重复）──
+const lineArgs = flags("--line");
+if (lineArgs.length) {
+  plugins.push({ module: "text-lines", config: { lines: lineArgs.map(l => ({ exact: l.trim(), why: `stdout contains the exact line '${l.trim()}'` })) } });
 }
 
 // ── 可选：独立插件（--plugin module[:configJSON]）──
@@ -106,7 +124,7 @@ for (const p of flags("--plugin")) {
 }
 
 if (!plugins.length) {
-  console.error("no acceptance checks: pass at least one of --metric / --recompute / --group / --plugin");
+  console.error("no acceptance checks: pass at least one of --metric / --recompute / --group / --derive / --line / --plugin");
   process.exit(2);
 }
 

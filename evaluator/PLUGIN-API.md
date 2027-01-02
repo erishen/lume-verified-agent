@@ -73,7 +73,8 @@ export function evaluate(ctx) -> { plugin, checks }
 | `energy-trading` | **真实领域闭环**：新能源预测 MAE/RMSE + 交易 return/drawdown + 数据版本绑定 | **业务具体**（独立于框架） |
 | `autonomous-loop` | 自主闭环验收：独立读 CSV 过滤负值重算 mean | 通用（任务夹具） |
 | `python-oracle` | **跨语言独立 Oracle**：python3 独立实现读原始数据源重算指标（`evaluator/oracles/sales_oracle.py`），与证据输出比对 | 通用（第二任务夹具 `sales-analysis`） |
-| `independent-recompute` | **声明式独立重算**：配置 `metrics`（count/sum/mean/min/max + 列名 + round）与 `group`（分组聚合逐行比对），无需写插件代码 | 通用（模板插件，`scripts/new-acceptance.mjs` 生成） |
+| `independent-recompute` | **声明式独立重算**：配置 `metrics`（count/sum/mean/min/max + 列名 + round）、`filter`（独立过滤异常行）、`derive`（派生列 mul/add/sub/div）与 `group`（分组聚合逐行比对，格式支持 `{group} {count} {sum} {min} {max} {mean}`），无需写插件代码 | 通用（模板插件，`scripts/new-acceptance.mjs` 生成） |
+| `text-lines` | **报告行精确匹配**：配置 `lines`（必须出现的完整 stdout 行），用于 `top_category = Online` 这类非数值结论 | 通用（模板插件 `--line`） |
 | `lume-sales` | Lume 源码任务验收：独立重算 sales 指标 + 类别聚合 | 任务夹具（`lume-program-analysis`） |
 
 ## 4.1 真实领域闭环（P2 动作 1-3，2026-12-31）

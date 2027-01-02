@@ -10,6 +10,7 @@
  *     "data": "data/sample.lume",            // 数据模块（lume 平行数组）
  *     "tolerance": 0.01,                     // 数值指标默认容差
  *     "filter": { "column": "QUANTITY", "op": "gt", "value": 0 },  // 可选：独立过滤（清洗异常行）
+ *     "derive": [ { "name": "REVENUE", "op": "mul", "left": "PRICE", "right": "UNITS" } ], // 可选：派生列
  *     "metrics": [                           // 独立重算指标（name = stdout 里的 name = <数值>）
  *       { "name": "rows",        "op": "count", "column": "PRODUCTS" },
  *       { "name": "total_units", "op": "sum",   "column": "UNITS" },
@@ -17,7 +18,7 @@
  *     ],
  *     "group": {                             // 可选：分组聚合逐行比对
  *       "by": "CATEGORIES", "value": "UNITS",
- *       "format": "{group}: {count} items, {sum} units"   // 支持 {group} {count} {sum} {min} {max}
+ *       "format": "{group}: {count} items, {sum} units"   // 支持 {group} {count} {sum} {min} {max} {mean}
  *     }
  *   }
  * 支持 op: count | sum | mean | min | max。
@@ -29,8 +30,16 @@ export function evaluate(ctx) {
   const cfg = ctx.config || {};
   const data = ctx.readData(cfg.data);
   const tol = cfg.tolerance ?? 0.01;
+  const derived = {};
+  for (const d of cfg.derive || []) {
+    const l = data[d.left]; const r = data[d.right];
+    if (!Array.isArray(l) || !Array.isArray(r)) throw new Error(`independent-recompute: derive '${d.name}' needs columns '${d.left}' and '${d.right}' in ${cfg.data}`);
+    const fn = { mul: (a, b) => a * b, add: (a, b) => a + b, sub: (a, b) => a - b, div: (a, b) => (b === 0 ? NaN : a / b) }[d.op];
+    if (!fn) throw new Error(`independent-recompute: unknown derive op '${d.op}'`);
+    derived[d.name] = l.map((x, i) => fn(Number(x), Number(r[i])));
+  }
   const col = (name) => {
-    const v = data[name];
+    const v = derived[name] ?? data[name];
     if (!Array.isArray(v)) throw new Error(`independent-recompute: column '${name}' not found in ${cfg.data}`);
     return v;
   };
@@ -90,7 +99,8 @@ export function evaluate(ctx) {
       const want = fmt
         .replaceAll("{group}", String(k)).replaceAll("{count}", String(e.count))
         .replaceAll("{sum}", String(e.sum)).replaceAll("{min}", String(e.min))
-        .replaceAll("{max}", String(e.max));
+        .replaceAll("{max}", String(e.max))
+        .replaceAll("{mean}", String(e.count ? e.sum / e.count : 0));
       const ok = lines.some(l => l.trim() === want);
       checks.push({
         name: "recompute:group:" + k, op: "exact-line", expected: want, actual: ok ? want : null, ok,

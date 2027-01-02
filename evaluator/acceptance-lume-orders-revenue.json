@@ -1,0 +1,57 @@
+{
+  "criteria_id": "lume-orders-revenue-acceptance-v1",
+  "version": "1.0.0",
+  "source": "lume-verified-agent/evaluator/acceptance-lume-orders-revenue.json (lume-orders-revenue acceptance; tamper-evident via spec_sha256)",
+  "task": "Orders revenue app: derived revenue (price*units), total_revenue / mean_units, revenue by category, top_category exact line",
+  "plugins": [
+    {
+      "module": "independent-recompute",
+      "config": {
+        "data": "data/generated/orders.lume",
+        "tolerance": 0.01,
+        "metrics": [
+          {
+            "name": "rows",
+            "op": "count",
+            "column": "PRODUCT"
+          },
+          {
+            "name": "total_revenue",
+            "op": "sum",
+            "column": "REVENUE"
+          },
+          {
+            "name": "mean_units",
+            "op": "mean",
+            "column": "UNITS"
+          }
+        ],
+        "derive": [
+          {
+            "name": "REVENUE",
+            "op": "mul",
+            "left": "PRICE",
+            "right": "UNITS"
+          }
+        ],
+        "group": {
+          "by": "CATEGORY",
+          "value": "REVENUE",
+          "format": "{group}: {count} items, {sum} revenue"
+        }
+      }
+    },
+    {
+      "module": "text-lines",
+      "config": {
+        "lines": [
+          {
+            "exact": "top_category = Online",
+            "why": "stdout contains the exact line 'top_category = Online'"
+          }
+        ]
+      }
+    }
+  ],
+  "spec_sha256": "83dc17d9634f1e66f1e3e2c606b76cb4082b64c93e1525111572e958f1747fad"
+}

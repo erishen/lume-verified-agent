@@ -61,6 +61,27 @@
       ],
       "environment": {},
       "enabled": true
+    },
+    "lume-gateway-orders": {
+      "type": "local",
+      "command": [
+        "node",
+        "gateway/mcp-tool-gateway.mjs",
+        "--session",
+        "build/opencode-lume-orders-session.jsonl",
+        "--evidence",
+        "evidence/opencode-lume-orders.json",
+        "--program",
+        "build/opencode-lume-orders-program.json",
+        "--verified-program",
+        "build/opencode-lume-orders-program.json",
+        "--data",
+        "build/opencode-lume-orders-data.json",
+        "--lume-data",
+        "data/generated/orders.lume"
+      ],
+      "environment": {},
+      "enabled": true
     }
   }
 }

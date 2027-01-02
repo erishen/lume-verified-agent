@@ -69,6 +69,25 @@ const LUME_BIN = process.env.LUME_BIN || join(LUME_CORE_DIR, "bin", "lume-core")
 const LUME_GATE = join(LUME_CORE_DIR, "scripts", "verify-ai-lume.sh");
 const lumeSourceFile = programFile.replace(/\.json$/, "") + ".lume";
 const tail = (s, n = 2000) => { const t = String(s || "").trim(); return t.length > n ? "…" + t.slice(-n) : t; };
+// 反例 → 修复提示：把真实编译器/门诊断映射成可执行的修改建议（给 Agent 的「怎么改」）。
+const FIX_HINTS = [
+  [/invalid assignment target/, "Arrays are immutable by index: `xs[i] = v` is invalid. Rebuild the array instead (`xs = push(xs, v)` to append, or an exported helper that returns a new array with the element replaced) and assign the result back."],
+  [/expected \(, got/, "Conditions in `while`/`if` must be parenthesised: `while (i < n) { ... }`, `if (x > 0) { ... }`."],
+  [/unknown type 'any'/, "`any` is not a type keyword — omit the type annotation instead."],
+  [/duplicate declaration/, "The same name is declared twice in one scope (let/let, let/func, func/func or parameter): rename one of them."],
+  [/is not assignable to the declared type/, "Declared type mismatch (often int literal assigned to float): write `0.0`/`1.5`, or convert explicitly with `float(x)` / `int(x)` / `str(x)`."],
+  [/push\(\) needs a list and a scalar/, "`push(list, item)` returns a NEW list — assign it back (`xs = push(xs, v);`) and declare the list with an element type (`let xs: int[] = [];`)."],
+  [/refers to no name defined/, "A `//@semantic` expression references an identifier the program never defines: use only `let` names / parameters / functions defined in the program."],
+  [/is never claimed/, "The program never prints the label or a referenced identifier: add the identifier to a `print(...)` line (e.g. `print(\"rows = \" + str(rows));`)."],
+  [/duplicate semantic label/, "Each `//@semantic` label must be unique."],
+  [/type check rejected/, "Run `--check` diagnostics above: fix the first reported line and resubmit."],
+  [/refused to compile|binary exited non-zero|disagree/, "A native backend (text/llvm) rejected or disagreed with the interpreter: simplify toward plain loops over parallel arrays with scalar function parameters/returns (e.g. avoid passing struct values to functions)."],
+];
+function fixHints(text) {
+  const hints = [];
+  for (const [re, hint] of FIX_HINTS) if (re.test(text) && !hints.includes(hint)) hints.push(hint);
+  return hints;
+}
 function readProgramLang() {
   try { return JSON.parse(readFileSync(programFile, "utf8")).lang || "describe"; } catch { return "describe"; }
 }
@@ -165,8 +184,10 @@ function lumeDataSchema() {
 function hostExec(p) {
   if (p.name === "lume_reference") {
     const reference = readFileSync(join(HERE, "docs", "lume-agent-cheatsheet.md"), "utf8");
+    const examplesFile = join(HERE, "docs", "lume-agent-examples.md");
+    const examples = existsSync(examplesFile) ? readFileSync(examplesFile, "utf8") : "";
     const dataModules = lumeDataSchema();
-    return { reference, data_modules: dataModules ? [dataModules] : [],
+    return { reference, examples, data_modules: dataModules ? [dataModules] : [],
       workflow: ["lume_reference", "generate_program", "machine_verify", "execute"] };
   }
   if (p.name === "read_data") {
@@ -255,11 +276,12 @@ function hostExec(p) {
       const failIdx = outLines.findIndex(l => l === failLine.trim());
       const echoed = failIdx > 0 ? outLines.slice(Math.max(0, failIdx - 5), failIdx) : [];
       for (const l of echoed) if (/^(lume|error|warning|==|FAIL: .*line)/i.test(l) && !diagnostics.includes(l)) diagnostics.push(l);
+      const hints = fixHints(`${failLine}\n${diagnostics.join("\n")}\n${out}`);
       const reason = r.status === 2
         ? `machine gate could not run: ${failLine}`
-        : `${failLine.trim()}${diagnostics.length ? " — " + diagnostics.slice(0, 3).join(" | ") : ""}`;
+        : `${failLine.trim()}${diagnostics.length ? " — " + diagnostics.slice(0, 3).join(" | ") : ""}${hints.length ? " | hint: " + hints[0] : ""}`;
       return { verdict: "reject", gate: "lume-core/verify-ai-lume.sh", program_sha256,
-        source_sha256: sha(src), reason, diagnostics, gate_output: tail(out) };
+        source_sha256: sha(src), reason, diagnostics, hints, gate_output: tail(out) };
     }
     const structural = prog.op === "describe" && Array.isArray(prog.data) && prog.data.every(x => typeof x === "number");
     if (!structural)

@@ -1,0 +1,59 @@
+// lib/revenue.lume — 订单收入应用的数据层：派生收入、求和、均值、找最大类别。
+export func revenue_of(price: float[], units: int[], i: int): float {
+  return price[i] * float(units[i]);
+}
+
+export func total_revenue(price: float[], units: int[]): float {
+  let s: float = 0.0;
+  let i: int = 0;
+  while (i < len(price)) {
+    s = s + price[i] * float(units[i]);
+    i = i + 1;
+  }
+  return s;
+}
+
+export func mean_units(units: int[]): float {
+  if (len(units) == 0) { return 0.0; }
+  let s: int = 0;
+  let i: int = 0;
+  while (i < len(units)) { s = s + units[i]; i = i + 1; }
+  return float(s) / float(len(units));
+}
+
+export func unique_names(cats: string[]): string[] {
+  let names: string[] = [];
+  let i: int = 0;
+  while (i < len(cats)) {
+    let c: string = cats[i];
+    let seen: bool = false;
+    let k: int = 0;
+    while (k < len(names)) {
+      if (names[k] == c) { seen = true; }
+      k = k + 1;
+    }
+    if (!seen) { names = push(names, c); }
+    i = i + 1;
+  }
+  return names;
+}
+
+export func category_revenue(cats: string[], price: float[], units: int[], name: string): float {
+  let s: float = 0.0;
+  let i: int = 0;
+  while (i < len(cats)) {
+    if (cats[i] == name) { s = s + price[i] * float(units[i]); }
+    i = i + 1;
+  }
+  return s;
+}
+
+export func category_count(cats: string[], name: string): int {
+  let c: int = 0;
+  let i: int = 0;
+  while (i < len(cats)) {
+    if (cats[i] == name) { c = c + 1; }
+    i = i + 1;
+  }
+  return c;
+}

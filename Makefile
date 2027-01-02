@@ -62,7 +62,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: lume-session-check lume-app-session-check check-acceptance demo-acceptance-template demo-lume-app demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
+.PHONY: lume-session-check lume-app-session-check lume-orders-session-check check-acceptance demo-acceptance-template demo-lume-app demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -627,6 +627,12 @@ lume-app-session-check:
 	@EV=evidence/opencode-lume-app.json; [ -f "$$EV" ] || { echo "no real OpenCode lume app session evidence — run the session described in docs/lume-app-development.md"; exit 1; }
 	@python3 contracts/verify-contract.py evidence/opencode-lume-app.json | tail -1
 	@node evaluator/evaluate-plugins.mjs evidence/opencode-lume-app.json --task lume-inventory-clean -o evidence/opencode-lume-app.json | grep -E "PLUGIN EVALUATION"
+
+# 真实 OpenCode 会话的订单收入应用证据复核（见 docs/lume-app-development.md）
+lume-orders-session-check:
+	@EV=evidence/opencode-lume-orders.json; [ -f "$$EV" ] || { echo "no real OpenCode lume orders session evidence — run the session described in docs/lume-app-development.md"; exit 1; }
+	@python3 contracts/verify-contract.py evidence/opencode-lume-orders.json | tail -1
+	@node evaluator/evaluate-plugins.mjs evidence/opencode-lume-orders.json --task lume-orders-revenue -o evidence/opencode-lume-orders.json | grep -E "PLUGIN EVALUATION"
 
 # 真实 OpenCode 会话的 lang=lume 证据复核（需先跑一次真实会话，见 docs/experiment-lume-source-loop.md）
 lume-session-check:

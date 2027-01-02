@@ -82,6 +82,8 @@ try {
   // ── lume_reference：语言速查 + 已授权数据模块 schema（不猜列名/语法）──
   let ref = ok(await call("lume_reference", { input: {} }));
   assert("lume_reference returns cheatsheet", typeof ref.reference === "string" && ref.reference.includes("while (i < n)"));
+  assert("lume_reference returns verified examples (grouping + derived metric + modules)",
+    typeof ref.examples === "string" && /示例 1/.test(ref.examples) && /示例 2/.test(ref.examples) && /示例 3/.test(ref.examples));
   const mod = (ref.data_modules || [])[0] || {};
   assert("lume_reference exposes data module schema (names/types/rows)",
     Array.isArray(mod.exports) && mod.exports.map(e => e.name).join(",") === "PRODUCT,CATEGORY,PRICE,UNITS" &&
@@ -111,6 +113,16 @@ try {
   assert("type-check reject carries line-level diagnostics",
     Array.isArray(r.diagnostics) && r.diagnostics.some(d => /not assignable/.test(d)) && /not assignable/.test(String(r.reason || "")),
     JSON.stringify({ reason: r.reason, diagnostics: r.diagnostics }));
+
+  // ── 负例：数组下标赋值（真实 OpenCode 会话踩过的坑）→ reject 带 hint 修复提示 ──
+  const assignSource = `let xs: int[] = [1, 2];\nxs[0] = 3;\nprint(str(xs[0]));\n`;
+  await call("generate_program", { input: { program: { lang: "lume", label: "index-assign", source: assignSource } } });
+  r = ok(await call("machine_verify", { input: {} }));
+  assert("index assignment → gate REJECT with diagnostic", r.verdict === "reject" && (r.diagnostics || []).some(d => /invalid assignment target/.test(d)),
+    JSON.stringify({ reason: r.reason, diagnostics: r.diagnostics }));
+  assert("reject carries fix hint (arrays immutable by index) and it is in reason",
+    Array.isArray(r.hints) && r.hints.some(h => /immutable by index/.test(h)) && /hint:/.test(String(r.reason || "")),
+    JSON.stringify(r.hints));
 
   // ── 多文件应用（modules）：入口 import 模块 → gate PASS → execute ──
   const statsModule = `export func mean_of(xs: float[]): float {
@@ -196,8 +208,8 @@ if (existsSync(evFile)) {
   assert("evidence records sandbox audit (allowed, restricted worker)",
     ev.sandbox?.allowed === true && ev.sandbox?.isolation?.level === "native-restricted-worker" && ev.sandbox?.action === "run_lume",
     JSON.stringify(ev.sandbox || {}).slice(0, 200));
-  assert("multi-round verify recorded (reject → reject → pass → pass)",
-    (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(",") === "reject,reject,pass,pass",
+  assert("multi-round verify recorded (reject → reject → reject → pass → pass)",
+    (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(",") === "reject,reject,reject,pass,pass",
     (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(","));
   const vc = spawnSync("python3", ["contracts/verify-contract.py", evFile], { encoding: "utf8", cwd: HERE });
   assert("verify-contract CONTRACT INTACT", /CONTRACT INTACT/.test(vc.stdout || vc.stderr || ""), (vc.stdout || "").split("\n").slice(-2).join(" "));

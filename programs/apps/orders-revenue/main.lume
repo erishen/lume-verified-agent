@@ -1,0 +1,38 @@
+// main.lume — 订单收入报告应用入口（多文件模块 + 派生指标 + 最大类别）。
+//
+// 任务：读取 data/generated/orders.lume，输出
+//   rows / total_revenue / mean_units / top_category + 按类别收入（首次出现顺序）。
+// 运行: LUME_BIN=<lume-core>/bin/lume-core <lume-core>/scripts/verify-ai-lume.sh \
+//         programs/apps/orders-revenue/main.lume
+
+//@semantic revenue_nonneg: total_revenue >= 0
+//@semantic rows_ok: rows >= 1
+
+import "lib/revenue.lume" as rev;
+import "../../../data/generated/orders.lume" as data;
+
+let price: float[] = data.PRICE;
+let units: int[] = data.UNITS;
+let cats: string[] = data.CATEGORY;
+
+let rows: int = len(cats);
+let total_revenue: float = rev.total_revenue(price, units);
+let mean_units: float = rev.mean_units(units);
+let names: string[] = rev.unique_names(cats);
+
+let top_name: string = "";
+let top_rev: float = -1.0;
+print("rows = " + str(rows));
+print("total_revenue = " + str(total_revenue));
+print("mean_units = " + str(mean_units));
+
+print("--- by category ---");
+let m: int = 0;
+while (m < len(names)) {
+  let r: float = rev.category_revenue(cats, price, units, names[m]);
+  let c: int = rev.category_count(cats, names[m]);
+  print(names[m] + ": " + str(c) + " items, " + str(r) + " revenue");
+  if (r > top_rev) { top_rev = r; top_name = names[m]; }
+  m = m + 1;
+}
+print("top_category = " + top_name);

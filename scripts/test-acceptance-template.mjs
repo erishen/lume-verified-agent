@@ -72,6 +72,35 @@ const resign = run("node", ["scripts/acceptance-hash.mjs", tamFile, "--write"]);
 const rchk = run("node", ["scripts/check-acceptance.mjs", tamFile]);
 assert("A7 acceptance-hash --write re-signs; check-acceptance passes again", resign.status === 0 && rchk.status === 0 && /ACCEPTANCE REGISTRY OK/.test(rchk.stdout), resign.stdout + rchk.stdout);
 
+// ── A8：派生列（--derive）+ 报告行精确匹配（--line）+ 分组均值（{mean}）──
+const rel2 = "build/acceptance-template-ext.json";
+const sc2 = run("node", ["scripts/new-acceptance.mjs", "--task", "template-ext", "--out", rel2, "--no-register",
+  "--data", "data/sample.lume",
+  "--derive", "REV=mul:PRICES:UNITS",
+  "--recompute", "total_rev=sum:REV",
+  "--group", "CATEGORIES:UNITS", "--group-format", "{group}: mean {mean}",
+  "--line", "top = Electronics"]);
+assert("A8 scaffold supports --derive / --line / --group-format {mean}", sc2.status === 0 && existsSync(join(HERE, rel2)), sc2.stderr || sc2.stdout);
+// sample.lume: PRICES [120.0, 80.5, 200.0, 149.5, 199.0]? derive from actual data to build expected
+const sample = JSON.parse(JSON.stringify({}));
+const mod = readFileSync(join(HERE, "data", "sample.lume"), "utf8");
+const arr = (name) => JSON.parse(mod.match(new RegExp(`export let ${name}: [^=]+= (\\[.*\\]);`))[1]);
+const prices = arr("PRICES"), units = arr("UNITS"), cats = arr("CATEGORIES");
+const totalRev = prices.reduce((a, p, i) => a + p * units[i], 0);
+const byCat = new Map();
+cats.forEach((c, i) => { const e = byCat.get(c) || { n: 0, s: 0 }; e.n++; e.s += units[i]; byCat.set(c, e); });
+const lines = [`total_rev = ${totalRev}`, "top = Electronics", ...[...byCat].map(([c, e]) => `${c}: mean ${e.s / e.n}`)];
+const ev2 = "build/acceptance-template-ext-evidence.json";
+writeFileSync(join(HERE, ev2), JSON.stringify({ output: { stdout: [lines.join("\n")] } }, null, 2));
+const e2 = run("node", ["evaluator/evaluate-plugins.mjs", ev2, "--criteria", rel2, "-o", ev2]);
+assert("A8 derived sum + group mean + exact line → ACCEPT",
+  e2.status === 0 && /PLUGIN EVALUATION ACCEPT/.test(e2.stdout || "") && /recompute:total_rev/.test(e2.stdout || "") && /text-lines/.test(e2.stdout || ""),
+  e2.stdout + e2.stderr);
+const ev3 = "build/acceptance-template-ext-bad.json";
+writeFileSync(join(HERE, ev3), JSON.stringify({ output: { stdout: [lines.map(l => l.replace("top = Electronics", "top = Tools")).join("\n")] } }, null, 2));
+const e3 = run("node", ["evaluator/evaluate-plugins.mjs", ev3, "--criteria", rel2, "-o", ev3]);
+assert("A8 wrong exact line → REJECT", e3.status === 1 && /✗ line:top = Electronics/.test(e3.stdout || ""), e3.stdout);
+
 // ── A6：注册表全量体检 ──
 const reg = run("node", ["scripts/check-acceptance.mjs"]);
 assert("A6 registry-wide check-acceptance OK", reg.status === 0 && /ACCEPTANCE REGISTRY OK/.test(reg.stdout), reg.stdout + reg.stderr);

@@ -1,6 +1,6 @@
 # Lume 程序速查（给通过网关写代码的 Agent）
 
-> 网关工具 `lume_reference` 返回本文件 + 当前数据模块 schema。写代码前先读。
+> 网关工具 `lume_reference` 返回本文件 + 经三后端验证的应用示例（`examples`）+ 当前数据模块 schema。写代码前先读。
 > 本速查只覆盖**经网关验证与执行**的纯计算程序（三后端 interp/text/llvm 一致）。
 
 ## 1. 程序骨架
@@ -59,10 +59,10 @@ print("total_units = " + str(total));
 
 ## 5. 工作流
 
-1. `lume_reference` 读速查 + 数据 schema；
+1. `lume_reference` 读速查 + 示例 + 数据 schema；
 2. 写完整 Lume 源码（可附 `modules` 拆分多文件），`generate_program` 提交
    `{ "program": { "lang": "lume", "source": "...", "modules": { "lib/stats.lume": "..." } } }`
    （`program` 包装层不能省：顶层直接给 `lang`/`source` 会被网关显式拒绝）；
-3. `machine_verify`：`reject` 时读 `reason` 与 `diagnostics` 修复后重新提交，直到 `pass`；
+3. `machine_verify`：`reject` 时读 `reason`、`diagnostics`（行号级错误）与 `hints`（修复建议）修改源码后重新提交，直到 `pass`；
 4. `execute` 只传 `{}`（不要传 `verified_program` / `target`，客户端不能声明已验证程序）；
 5. 输出交给独立 Evaluator 验收（任务专属验收标准，不信任程序自述）。

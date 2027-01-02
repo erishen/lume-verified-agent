@@ -15,6 +15,30 @@
 | 应用夹具 | 只有单文件 `programs/analyze-external.lume` | 多文件应用 `programs/apps/inventory-report/{main.lume, lib/clean.lume}`：清洗负值异常库存 + 4 指标 + 类别聚合 + 2 条 `//@semantic` | `programs/apps/`、`scripts/test-lume-app-fixtures.mjs`、`make demo-lume-app` |
 | Agent 项目说明 | 靠临时 prompt | 仓库根 `AGENTS.md`：工具表、语法硬约束、输出契约、gate 迭代流程；`opencode.json` 新增 `lume-gateway-app`（库存数据模块） | `AGENTS.md`、`opencode.json` |
 
+## 第二轮强化（同日）
+
+| 强化点 | 之前 | 现在 |
+|---|---|---|
+| 被拒后「怎么改」 | reject 只有原因文本 | reject 带 **`hints`**（诊断 → 可执行修改建议：数组下标赋值、`while` 括号、`any` 类型、`push` 重新赋值、语义悬空/未兑现、native 后端拒绝等），并写入 `reason` |
+| 可参考写法 | 只有速查 | `lume_reference` 同时返回 **`examples`**（`docs/lume-agent-examples.md`：过滤+分组、派生指标+最大类别、多文件模块，均经三后端验证） |
+| 验收表达力 | 分组行固定 `{group} {count} {sum} {min} {max}` | `independent-recompute` 支持 **`derive`**（`REVENUE = PRICE * UNITS` 派生列）与分组格式 **`{mean}`**；新增 **`text-lines`** 插件（报告行精确匹配，如 `top_category = Online`） |
+| 验收模板 CLI | `--metric/--recompute/--group/--filter` | 新增 `--derive`、`--line`、`--group-format` |
+| 应用夹具 | 1 个（库存清洗） | 第 2 个：`programs/apps/orders-revenue/`（多文件 + 派生收入 + 最大类别）与任务 `lume-orders-revenue`（规格由模板生成） |
+
+### 第二轮真实 OpenCode 会话（订单收入应用，非脚本）
+
+配置：`opencode run --standalone --auto --title "lume-orders-app"`（MCP server `lume-gateway-orders`，
+数据模块 `data/generated/orders.lume`）。
+
+| 项 | 结果 |
+|---|---|
+| 工具调用 | **4** 次：`lume_reference` → `generate_program`（含 `modules`）→ `machine_verify` → `execute` |
+| machine_verify | **首次即 PASS，0 次 REJECT**（2 条 `//@semantic` 均通过） |
+| 最终输出 | `rows = 4` / `total_revenue = 14039.5` / `mean_units = 19.75` / `--- by category ---` / `Online: 2 items, 5513.5 revenue` / `Retail: 1 items, 5418 revenue` / `Wholesale: 1 items, 3108 revenue` / `top_category = Online` |
+| 证据 | `stack=opencode`、`program_lang=lume`、`retry="single-pass"`、P4 受限 Worker |
+| 契约校验 | `verify-contract.py evidence/opencode-lume-orders.json` → **CONTRACT INTACT** |
+| 独立验收 | `--task lume-orders-revenue` → **PLUGIN EVALUATION ACCEPT**（7/7：派生列求和 + 分组收入 + 精确行 `top_category = Online`） |
+
 ## 真实 OpenCode 会话（2027-01-02，非脚本）
 
 配置：`opencode run --standalone --auto --title "lume-app-loop"`（CLI v2.7.0，模型 sensenova-6.8-flash-lite），
@@ -52,7 +76,8 @@ make check-acceptance     # 验收注册表全量体检（6 个任务）
 # 真实 OpenCode 会话（需 OpenCode CLI）
 /Applications/OpenCode.app/Contents/Resources/opencode-cli run --standalone --auto --title "lume-app-loop" \
   "请只使用 MCP 服务器 lume-gateway-app 提供的工具…（见 docs/lume-app-development.md 的任务描述）"
-make lume-app-session-check   # 复核真实会话证据：CONTRACT INTACT + lume-inventory-clean ACCEPT
+make lume-app-session-check      # 复核库存应用会话：CONTRACT INTACT + lume-inventory-clean ACCEPT
+make lume-orders-session-check   # 复核订单收入应用会话：CONTRACT INTACT + lume-orders-revenue ACCEPT
 ```
 
 ## 诚实边界

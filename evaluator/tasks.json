@@ -25,6 +25,10 @@
     "lume-inventory-clean": {
       "criteria": "evaluator/acceptance-lume-inventory-clean.json",
       "description": "Inventory cleaning app: filter negative stock (anomalies) then report rows/total/mean/negative_count + category aggregation"
+    },
+    "lume-orders-revenue": {
+      "criteria": "evaluator/acceptance-lume-orders-revenue.json",
+      "description": "Orders revenue app: derived revenue (price*units), total_revenue / mean_units, revenue by category, top_category exact line"
     }
   }
 }
