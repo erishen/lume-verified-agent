@@ -34,7 +34,30 @@
         "--verified-program",
         "build/opencode-lume-program.json",
         "--data",
-        "build/opencode-lume-data.json"
+        "build/opencode-lume-data.json",
+        "--lume-data",
+        "data/generated/sales.lume"
+      ],
+      "environment": {},
+      "enabled": true
+    },
+    "lume-gateway-app": {
+      "type": "local",
+      "command": [
+        "node",
+        "gateway/mcp-tool-gateway.mjs",
+        "--session",
+        "build/opencode-lume-app-session.jsonl",
+        "--evidence",
+        "evidence/opencode-lume-app.json",
+        "--program",
+        "build/opencode-lume-app-program.json",
+        "--verified-program",
+        "build/opencode-lume-app-program.json",
+        "--data",
+        "build/opencode-lume-app-data.json",
+        "--lume-data",
+        "data/generated/inventory.lume"
       ],
       "environment": {},
       "enabled": true

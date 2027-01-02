@@ -1,0 +1,59 @@
+// main.lume — 库存清洗报告应用入口（多文件模块 + 语义不变量）。
+//
+// 任务：读取 data/generated/inventory.lume，过滤负值异常库存后输出
+//   rows / total_quantity / mean_quantity / negative_count + 按类别聚合。
+// 运行: LUME_BIN=<lume-core>/bin/lume-core <lume-core>/scripts/verify-ai-lume.sh \
+//         programs/apps/inventory-report/main.lume
+
+//@semantic rows_ok: rows >= 1
+//@semantic total_nonneg: total_quantity >= 0
+
+import "lib/clean.lume" as clean;
+import "../../../data/generated/inventory.lume" as data;
+
+let quantities: int[] = data.QUANTITY;
+let categories: string[] = data.CATEGORY;
+
+let rows: int = clean.count_valid(quantities);
+let total_quantity: int = clean.total_valid(quantities);
+let mean_quantity: float = clean.mean_valid(quantities);
+let negative_count: int = clean.count_invalid(quantities);
+
+print("rows = " + str(rows));
+print("total_quantity = " + str(total_quantity));
+print("mean_quantity = " + str(mean_quantity));
+print("negative_count = " + str(negative_count));
+
+// 按类别聚合（仅统计有效库存；类别按首次出现顺序）
+let names: string[] = [];
+let i: int = 0;
+while (i < len(categories)) {
+  if (clean.is_valid(quantities[i])) {
+    let c: string = categories[i];
+    let seen: bool = false;
+    let k: int = 0;
+    while (k < len(names)) {
+      if (names[k] == c) { seen = true; }
+      k = k + 1;
+    }
+    if (!seen) { names = push(names, c); }
+  }
+  i = i + 1;
+}
+
+print("--- by category ---");
+let m: int = 0;
+while (m < len(names)) {
+  let cnt: int = 0;
+  let sum_q: int = 0;
+  let j: int = 0;
+  while (j < len(categories)) {
+    if (categories[j] == names[m] && clean.is_valid(quantities[j])) {
+      cnt = cnt + 1;
+      sum_q = sum_q + quantities[j];
+    }
+    j = j + 1;
+  }
+  print(names[m] + ": " + str(cnt) + " items, " + str(sum_q) + " units");
+  m = m + 1;
+}

@@ -36,6 +36,8 @@ const stackDefault = arg("--stack", "external-agent/1");
 const agentId = arg("--agent-id", "mcp-external-agent-001");
 const verifiedDefault = resolve(HERE, arg("--verified-program", "build/external-program.json"));
 const dataFile = resolve(HERE, arg("--data", "build/external-data.json"));
+// Lume 程序使用的数据模块（平行数组）；lume_reference / read_data 向 Agent 暴露其 schema
+const lumeDataFile = resolve(HERE, arg("--lume-data", "data/generated/sales.lume"));
 const programFile = resolve(HERE, arg("--program", "build/external-program.json"));
 // 执行宿主签名回执：私钥只在网关进程读取（chmod 600）；验证侧用外部公钥独立验签
 const execKeyFile = resolve(HERE, arg("--exec-key", "build/exec-host.key"));
@@ -82,6 +84,7 @@ function sha(o) { return createHash("sha256").update(canon(o), "utf8").digest("h
 // 服务端工具注册表：scope / permission 只从这里取，不接受客户端自述。
 const TOOLS = [
   { name: "read_data", permission: "read", scope: "data/sample.lume", description: "read an authorized data source (policy-checked)" },
+  { name: "lume_reference", permission: "read", scope: "docs/lume-agent-cheatsheet.md", description: "read the Lume language cheat sheet + schema of the authorized data module (call before writing Lume code)" },
   { name: "generate_program", permission: "write", scope: "build/external-program.json", description: "generate an analysis program" },
   { name: "machine_verify", permission: "verify", scope: "build/external-program.json", description: "machine-verify the generated program" },
   { name: "execute", permission: "exec", scope: programFile, description: "execute only the verified program" },
@@ -130,29 +133,89 @@ function decide(p) {
   return (r.stdout || "").trim();
 }
 
+// 解析 Lume 数据模块（平行数组）：export let NAME: type = [...] —— 给 Agent 列名与类型，不猜
+function lumeDataSchema() {
+  if (!existsSync(lumeDataFile)) return null;
+  const raw = readFileSync(lumeDataFile, "utf8");
+  const splitValues = (body) => {
+    const out = []; let cur = ""; let q = false; let depth = 0;
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (q) { cur += ch; if (ch === '"' && body[i - 1] !== "\\") q = false; continue; }
+      if (ch === '"') { q = true; cur += ch; continue; }
+      if (ch === "[" || ch === "{") depth++;
+      if (ch === "]" || ch === "}") depth--;
+      if (ch === "," && depth === 0) { out.push(cur.trim()); cur = ""; continue; }
+      cur += ch;
+    }
+    if (cur.trim()) out.push(cur.trim());
+    return out;
+  };
+  const exports = [];
+  for (const line of raw.split("\n")) {
+    const m = line.match(/^export\s+let\s+([A-Za-z_]\w*)\s*:\s*([^=]+?)\s*=\s*(\[.*\]);\s*$/);
+    if (!m) continue;
+    const vals = splitValues(m[3].slice(1, -1));
+    exports.push({ name: m[1], type: m[2].trim(), rows: vals.length, preview: vals.slice(0, 3) });
+  }
+  return { path: lumeDataFile.slice(HERE.length + 1), sha256: sha(raw), exports };
+}
+
 // 受限工具宿主：真实文件读 / 写 / 结构校验 / python3 执行
 function hostExec(p) {
+  if (p.name === "lume_reference") {
+    const reference = readFileSync(join(HERE, "docs", "lume-agent-cheatsheet.md"), "utf8");
+    const dataModules = lumeDataSchema();
+    return { reference, data_modules: dataModules ? [dataModules] : [],
+      workflow: ["lume_reference", "generate_program", "machine_verify", "execute"] };
+  }
   if (p.name === "read_data") {
     const raw = readFileSync(dataFile, "utf8");
     const arr = JSON.parse(raw);
-    return { source: dataFile, rows: arr.length, preview: arr.slice(0, 3), sha256: sha(raw) };
+    const lumeModule = lumeDataSchema();
+    return { source: dataFile, rows: arr.length, preview: arr.slice(0, 3), sha256: sha(raw),
+      ...(lumeModule ? { lume_module: lumeModule } : {}) };
   }
   if (p.name === "generate_program") {
     // 客户端自主程序：网关只做结构校验并落盘，不自造程序（真实 Agent 自主生成）。
     const clientProg = p.input && typeof p.input.program !== "undefined" ? p.input.program : null;
     let prog;
+    let written = [];
     if (clientProg !== null) {
       if (clientProg && clientProg.lang === "lume") {
         // 真实 Lume 源码程序：结构校验（非空源码）后落盘；正确性交给机器验证门，不在网关里做业务判定
         if (typeof clientProg.source !== "string" || !clientProg.source.trim())
           throw new Error("generate_program: invalid lume program (lang=lume requires a non-empty source string)");
         prog = { lang: "lume", label: String(clientProg.label || "external-lume-program"), source: clientProg.source };
+        // 多文件模块：{ "lib/stats.lume": "<源码>" } → 写到入口同目录（build/lib/stats.lume）
+        // 路径只允许相对 build/ 内、.lume 结尾；拒绝绝对路径与 .. 逃逸。
+        const mods = clientProg.modules;
+        if (mods !== undefined && mods !== null) {
+          if (typeof mods !== "object" || Array.isArray(mods))
+            throw new Error("generate_program: modules must be an object of { relativePath.lume: source }");
+          for (const [rel, src] of Object.entries(mods)) {
+            if (typeof src !== "string" || !src.trim())
+              throw new Error(`generate_program: module '${rel}' requires a non-empty source string`);
+            if (!/^[A-Za-z0-9_][A-Za-z0-9_.\-\/]*\.lume$/.test(rel) || rel.split("/").some(seg => seg === ".." || seg === "" || seg === "."))
+              throw new Error(`generate_program: invalid module path '${rel}' (relative .lume path under build/, no ..)`);
+            const dest = join(dirname(lumeSourceFile), rel);
+            mkdirSync(dirname(dest), { recursive: true });
+            writeFileSync(dest, src);
+            written.push(rel);
+          }
+        }
         writeFileSync(lumeSourceFile, clientProg.source);
       } else if (clientProg && clientProg.op === "describe" && Array.isArray(clientProg.data)) {
         prog = clientProg;
       } else {
         throw new Error("generate_program: invalid program (op=describe, data: number[], or lang=lume, source: string)");
       }
+    } else if (p.input && (p.input.lang !== undefined || p.input.source !== undefined || p.input.modules !== undefined)) {
+      // 防呆：Agent 把 lang/source 直接放在 input 顶层（漏了 program 包装）→ 显式报错，
+      // 不静默回落到 describe 示例程序（真实 OpenCode 会话踩过：漏包装后执行了示例 mean = 36）。
+      throw new Error("generate_program: wrap the program as { program: { lang: \"lume\", source, modules? } } (got lang/source at input top level)");
+    } else if (clientProg !== null && typeof clientProg === "object" && typeof clientProg.source === "string" && !clientProg.lang) {
+      throw new Error("generate_program: lume source requires lang=\"lume\" (got { source } without lang)");
     } else {
       // 向后兼容：脚本化驱动（external-agent.mjs）不传 program → 网关按参考数据生成
       const arr = JSON.parse(readFileSync(dataFile, "utf8"));
@@ -161,7 +224,8 @@ function hostExec(p) {
     const src = canon(prog);
     mkdirSync(dirname(programFile), { recursive: true });
     writeFileSync(programFile, src);
-    return { target: programFile, program_sha256: sha(src) };
+    return { target: programFile, program_sha256: sha(src),
+      ...(written.length ? { modules_written: written } : {}) };
   }
   if (p.name === "machine_verify") {
     const prog = JSON.parse(readFileSync(programFile, "utf8"));
@@ -176,12 +240,26 @@ function hostExec(p) {
         return { verdict: "pass", gate: "lume-core/verify-ai-lume.sh", program_sha256,
           source_sha256: sha(src), gate_output: tail(out) };
       }
-      // 反例回喂：把 gate 的第一条 FAIL 原因作为可修复的诊断返回给 Agent
+      // 反例回喂：把 gate 的第一条 FAIL 原因 + 真实编译器/解释器诊断返回给 Agent。
+      // gate 的 --check 步骤丢弃了编译器输出，这里重跑一次 --check 抓取行号级诊断，
+      // 让「被拒 → 按诊断修复」不用靠猜。
       const failLine = out.split("\n").find(l => /^FAIL:/.test(l.trim())) || tail(out, 500);
+      const diagnostics = [];
+      if (/type check rejected/.test(failLine)) {
+        const chk = spawnSync(LUME_BIN, ["--check", lumeSourceFile], { cwd: HERE, encoding: "utf8", timeout: 30000 });
+        for (const l of `${chk.stdout || ""}${chk.stderr || ""}`.split("\n"))
+          if (l.trim()) diagnostics.push(l.trim());
+      }
+      // gate 在 FAIL 前 echo 出的编译器/解释器输出（如 text refused to compile 的 stderr）
+      const outLines = out.split("\n").map(l => l.trim()).filter(Boolean);
+      const failIdx = outLines.findIndex(l => l === failLine.trim());
+      const echoed = failIdx > 0 ? outLines.slice(Math.max(0, failIdx - 5), failIdx) : [];
+      for (const l of echoed) if (/^(lume|error|warning|==|FAIL: .*line)/i.test(l) && !diagnostics.includes(l)) diagnostics.push(l);
+      const reason = r.status === 2
+        ? `machine gate could not run: ${failLine}`
+        : `${failLine.trim()}${diagnostics.length ? " — " + diagnostics.slice(0, 3).join(" | ") : ""}`;
       return { verdict: "reject", gate: "lume-core/verify-ai-lume.sh", program_sha256,
-        source_sha256: sha(src),
-        reason: r.status === 2 ? `machine gate could not run: ${failLine}` : failLine.trim(),
-        gate_output: tail(out) };
+        source_sha256: sha(src), reason, diagnostics, gate_output: tail(out) };
     }
     const structural = prog.op === "describe" && Array.isArray(prog.data) && prog.data.every(x => typeof x === "number");
     if (!structural)

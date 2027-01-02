@@ -81,7 +81,7 @@ try {
   notify("notifications/initialized");
 
   const list = take(await rpc("tools/list"));
-  if (list.tools?.length !== 4) throw new Error("tools/list did not expose 4 tools");
+  if (!Array.isArray(list.tools) || list.tools.length < 4 || !list.tools.some(t => t.name === "read_data")) throw new Error("tools/list did not expose the gateway tools");
   if (!list.tools.every(t => t.inputSchema && t.inputSchema.type === "object"))
     throw new Error("tools/list missing inputSchema");
 

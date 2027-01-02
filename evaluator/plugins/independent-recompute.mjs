@@ -9,6 +9,7 @@
  *   {
  *     "data": "data/sample.lume",            // 数据模块（lume 平行数组）
  *     "tolerance": 0.01,                     // 数值指标默认容差
+ *     "filter": { "column": "QUANTITY", "op": "gt", "value": 0 },  // 可选：独立过滤（清洗异常行）
  *     "metrics": [                           // 独立重算指标（name = stdout 里的 name = <数值>）
  *       { "name": "rows",        "op": "count", "column": "PRODUCTS" },
  *       { "name": "total_units", "op": "sum",   "column": "UNITS" },
@@ -35,8 +36,22 @@ export function evaluate(ctx) {
   };
   const checks = [];
 
+  // 可选过滤：独立按数据源列过滤（如排除负值退货/异常库存），不信任程序自述的清洗逻辑
+  let idx = col(cfg.filter?.column || cfg.metrics?.[0]?.column || cfg.group?.value || cfg.group?.by || "").map((_, i) => i);
+  if (cfg.filter) {
+    const f = cfg.filter;
+    const fv = col(f.column).map(Number);
+    const cmp = { gt: (a, b) => a > b, ge: (a, b) => a >= b, lt: (a, b) => a < b,
+      le: (a, b) => a <= b, eq: (a, b) => a === b, ne: (a, b) => a !== b }[f.op];
+    if (!cmp) throw new Error(`independent-recompute: unknown filter op '${f.op}'`);
+    const keep = (i) => cmp(fv[i], Number(f.value));
+    if (cfg.filter.mode === "exclude") idx = idx.filter(i => !keep(i));
+    else idx = idx.filter(keep);
+  }
+  const pick = (name) => idx.map(i => col(name)[i]);
+
   for (const m of cfg.metrics || []) {
-    const vals = col(m.column).map(Number);
+    const vals = pick(m.column).map(Number);
     let expected;
     if (m.op === "count") expected = vals.length;
     else if (m.op === "sum") expected = vals.reduce((a, b) => a + b, 0);
@@ -52,14 +67,14 @@ export function evaluate(ctx) {
     const ok = actual !== null && Math.abs(actual - expected) <= (m.tolerance ?? tol);
     checks.push({
       name: "recompute:" + m.name, op: m.op, expected, actual, ok,
-      why: `independent ${m.op}(${m.column}) from ${cfg.data}`,
+      why: `independent ${m.op}(${m.column}) from ${cfg.data}${cfg.filter ? ` (filter ${cfg.filter.column} ${cfg.filter.op} ${cfg.filter.value})` : ""}`,
     });
   }
 
   const g = cfg.group;
   if (g) {
-    const keys = col(g.by);
-    const val = col(g.value).map(Number);
+    const keys = pick(g.by);
+    const val = pick(g.value).map(Number);
     const agg = new Map();
     keys.forEach((k, i) => {
       const e = agg.get(k) || { count: 0, sum: 0, min: Infinity, max: -Infinity };

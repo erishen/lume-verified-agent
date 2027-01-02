@@ -32,6 +32,10 @@
 - `lume-sales` 插件：独立读取 `data/generated/sales.lume`，重算 rows / total_units / mean_price（≈148.55）与三类聚合（`Electronics: 4 items, 420 units` 等），与证据 stdout 逐项比对；
 - 规格带 `spec_sha256` 自哈希，篡改即 REJECT。
 
+## 多文件应用开发（OpenCode）
+
+见 `docs/lume-app-development.md`：`lume_reference` 工具（语法速查 + 数据模块 schema）、`generate_program` 的 `modules`（多文件）、reject 的 `diagnostics`（行号级诊断）、`lume-inventory-clean` 应用验收任务、`AGENTS.md` 与 `make demo-lume-app`。
+
 ## 复现
 
 ```bash

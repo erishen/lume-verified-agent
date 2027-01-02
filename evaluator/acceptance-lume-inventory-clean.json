@@ -1,0 +1,57 @@
+{
+  "criteria_id": "lume-inventory-clean-acceptance-v1",
+  "version": "1.0.0",
+  "source": "lume-verified-agent/evaluator/acceptance-lume-inventory-clean.json (lume-inventory-clean acceptance; tamper-evident via spec_sha256)",
+  "task": "Inventory cleaning app: filter negative stock (anomalies) then report rows/total/mean/negative_count + category aggregation",
+  "plugins": [
+    {
+      "module": "numeric-metrics",
+      "config": {
+        "checks": [
+          {
+            "name": "negative_count",
+            "op": "eq",
+            "why": "predefined numeric criterion for negative_count",
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "module": "independent-recompute",
+      "config": {
+        "data": "data/generated/inventory.lume",
+        "tolerance": 0.01,
+        "metrics": [
+          {
+            "name": "rows",
+            "op": "count",
+            "column": "ITEM"
+          },
+          {
+            "name": "total_quantity",
+            "op": "sum",
+            "column": "QUANTITY"
+          },
+          {
+            "name": "mean_quantity",
+            "op": "mean",
+            "column": "QUANTITY",
+            "round": 2
+          }
+        ],
+        "filter": {
+          "column": "QUANTITY",
+          "op": "gt",
+          "value": 0
+        },
+        "group": {
+          "by": "CATEGORY",
+          "value": "QUANTITY",
+          "format": "{group}: {count} items, {sum} units"
+        }
+      }
+    }
+  ],
+  "spec_sha256": "cf068e11db0a8097e1dbcd8cf84e66b754e235ede128d5702c3cd86bd3621284"
+}

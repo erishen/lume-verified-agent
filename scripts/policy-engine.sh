@@ -104,6 +104,9 @@ decide() {
               echo "ALLOW"; return 0 ;;
             *) echo "DENY:scope '$scope' not in policy (read allowed only under data/)"; return 0 ;;
           esac ;;
+        lume_reference)
+          # 语言速查 + 已授权数据模块 schema（只读参考，不含业务数据以外的内容）
+          echo "ALLOW"; return 0 ;;
         generate_program|machine_verify)
           case "$scope" in
             programs/*|*/programs/*|build/*|*/build/*) echo "ALLOW"; return 0 ;;

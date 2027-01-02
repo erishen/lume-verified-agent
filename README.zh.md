@@ -64,6 +64,7 @@ EVALUATION REJECT — chain intact, task does NOT meet acceptance criteria (full
 - `make demo-eval-wrong-source` —— 链条完整 ≠ 任务正确（full evidence != correct agent）。
 - `make demo-cross-machine` —— 三台物理机 A/B/C、私钥物理分离、带外 pin、X.509 根 CA 链 + CRL + OCSP，**83/83** 断言。
 - `make demo-acceptance-template` —— 可复用**任务验收标准模板**：一条命令生成声明式验收规格（`numeric-metrics` + `independent-recompute` + 分组聚合）并自哈希注册，验证 ACCEPT / REJECT / 篡改拦截（见 `docs/acceptance-template.md`）。
+- `make demo-lume-app` —— **多文件 Lume 应用夹具**（库存清洗：`lib/clean.lume` + 入口，过滤负值异常库存，4 指标 + 类别聚合 + `//@semantic`）：机器验证门 PASS → 沙箱执行 → 独立 Evaluator **ACCEPT**（`lume-inventory-clean`，由验收模板生成，含独立 `filter`）；未清洗的错误实现被 REJECT。加入 `lume_reference`（语法速查 + 数据 schema）与行号级 gate 诊断后，真实 OpenCode 会话以 **5 次工具调用、0 次 REJECT** 完成同一应用（见 `docs/lume-app-development.md`）。
 - `make demo-lume-program` —— 外部 Agent 经 MCP 网关提交**真实 Lume 源码**（不只是 `{op:"describe"}` 契约）：lume-core 机器验证门（类型检查 + 三后端差分 + 语义核对 + fuzz）对语义悬空、类型错误的程序给出可修复 reason 并 REJECT，真实分析程序 PASS → 执行 → 网关侧 evidence → 独立 Evaluator **ACCEPT**。真实 OpenCode 会话驱动同一 `lang=lume` 闭环（23 轮 `machine_verify`，17 次 REJECT → PASS，CONTRACT INTACT + ACCEPT）记录在 `docs/experiment-lume-source-loop.md`。
 
 **测试覆盖与已知限制**：实现状态总表与诚实边界见文章（[AI Agent 治理与可审计性](https://erishen.cn/lume-verified-agent/)）；本文是参考实现，不是生产级安全认证，L2b TEE 未实现，sha256 链是 tamper-evident 不是签名。按能力划分的状态以文章「实现状态总表」为唯一事实来源；L5 自评（`make l5-report`）**保持 Partial**。

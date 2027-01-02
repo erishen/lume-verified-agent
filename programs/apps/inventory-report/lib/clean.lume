@@ -1,0 +1,43 @@
+// lib/clean.lume — 库存清洗应用的数据层：过滤异常库存（负值）并做聚合。
+// 与入口拆成多文件（Lume import/export），经三后端机器验证。
+
+export func is_valid(q: int): bool {
+  return q > 0;
+}
+
+export func count_valid(xs: int[]): int {
+  let c: int = 0;
+  let i: int = 0;
+  while (i < len(xs)) {
+    if (is_valid(xs[i])) { c = c + 1; }
+    i = i + 1;
+  }
+  return c;
+}
+
+export func count_invalid(xs: int[]): int {
+  let c: int = 0;
+  let i: int = 0;
+  while (i < len(xs)) {
+    if (!is_valid(xs[i])) { c = c + 1; }
+    i = i + 1;
+  }
+  return c;
+}
+
+export func total_valid(xs: int[]): int {
+  let s: int = 0;
+  let i: int = 0;
+  while (i < len(xs)) {
+    if (is_valid(xs[i])) { s = s + xs[i]; }
+    i = i + 1;
+  }
+  return s;
+}
+
+export func mean_valid(xs: int[]): float {
+  let n: int = count_valid(xs);
+  if (n == 0) { return 0.0; }
+  let t: int = total_valid(xs);
+  return float(t) / float(n);
+}

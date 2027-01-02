@@ -10,6 +10,7 @@
  *       --recompute "name=sum:COLUMN[:round]" | "name=count:COLUMN" | "name=mean:COLUMN[:round]"
  *                   | "name=min:COLUMN" | "name=max:COLUMN"                            （independent-recompute）
  *       --group     "CATEGORY_COL:VALUE_COL" [--group-format "{group}: {count} items, {sum} units"]
+ *       --filter    "QUANTITY:gt:0"            （独立过滤：排除异常行，作用于 --recompute / --group）
  *       --data      "data/generated/sales.lume"                                        （独立数据源）
  *
  * 用法示例：
@@ -69,7 +70,7 @@ if (metricArgs.length) {
 // ── independent-recompute：声明式独立重算 + 分组聚合 ──
 const recomputeArgs = flags("--recompute");
 const groupArg = arg("--group", "");
-if (recomputeArgs.length || groupArg) {
+if (recomputeArgs.length || groupArg || arg("--filter", "")) {
   if (!dataPath) throw new Error("--data <module> is required with --recompute / --group");
   const cfg = { data: dataPath, tolerance: Number(arg("--tolerance", "0.01")) };
   if (recomputeArgs.length) {
@@ -82,6 +83,13 @@ if (recomputeArgs.length || groupArg) {
       if (round !== undefined && round !== "") m.round = Number(round);
       return m;
     });
+  }
+  const filterArg = arg("--filter", "");
+  if (filterArg) {
+    const [column, op, value] = filterArg.split(":");
+    if (!column || !op || value === undefined) throw new Error(`invalid --filter '${filterArg}' (expected COLUMN:op:value)`);
+    if (!["gt", "ge", "lt", "le", "eq", "ne"].includes(op)) throw new Error(`invalid --filter op '${op}'`);
+    cfg.filter = { column: column.trim(), op, value: Number(value) };
   }
   if (groupArg) {
     const [by, value] = groupArg.split(":");

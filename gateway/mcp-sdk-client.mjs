@@ -63,7 +63,9 @@ try {
   const info = client.getServerVersion();
   if (!info || info.name !== "lume-verified-mcp-sdk-gateway") throw new Error("unexpected serverInfo");
   const list = await client.listTools();
-  if (list.tools.length !== 4) throw new Error(`expected 4 tools, got ${list.tools.length}`);
+  const names = list.tools.map(t => t.name);
+  for (const need of ["read_data", "generate_program", "machine_verify", "execute"])
+    if (!names.includes(need)) throw new Error(`missing gateway tool '${need}' (got ${names.join(",")})`);
 
   await call("read_data", { source: "data/raw/inventory.csv" });
   const bad = { op: "describe", label: "mcp-sdk-loop", data: [30, -5, 40, 25, 15] };

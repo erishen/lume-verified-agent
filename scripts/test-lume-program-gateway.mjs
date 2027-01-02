@@ -26,6 +26,7 @@ const gw = spawn("node", [join(HERE, "gateway", "mcp-tool-gateway.mjs"),
   "--program", join(HERE, "build", "lume-program.json"),
   "--verified-program", join(HERE, "build", "lume-program.json"),
   "--data", join(HERE, "build", "lume-data.json"),
+  "--lume-data", join(HERE, "data", "generated", "sales.lume"),
   "--exec-key", join(HERE, "build", "lume-exec.key"),
   "--exec-pub", join(HERE, "build", "lume-exec.pub"),
 ], { stdio: ["pipe", "pipe", "pipe"] });
@@ -73,7 +74,21 @@ try {
   assert("initialize negotiated", Boolean(init.protocolVersion));
   notify("notifications/initialized");
   const list = ok(await rpc("tools/list"));
-  assert("tools/list exposes 4 tools", list.tools?.length === 4);
+  assert("tools/list exposes 5 tools", list.tools?.length === 5,
+    (list.tools || []).map(t => t.name).join(","));
+  assert("tools/list includes lume_reference (read)",
+    (list.tools || []).some(t => t.name === "lume_reference" && t.permission === "read"));
+
+  // ── lume_reference：语言速查 + 已授权数据模块 schema（不猜列名/语法）──
+  let ref = ok(await call("lume_reference", { input: {} }));
+  assert("lume_reference returns cheatsheet", typeof ref.reference === "string" && ref.reference.includes("while (i < n)"));
+  const mod = (ref.data_modules || [])[0] || {};
+  assert("lume_reference exposes data module schema (names/types/rows)",
+    Array.isArray(mod.exports) && mod.exports.map(e => e.name).join(",") === "PRODUCT,CATEGORY,PRICE,UNITS" &&
+    mod.exports.find(e => e.name === "PRICE")?.type === "float[]" && mod.exports.find(e => e.name === "UNITS")?.rows === 10,
+    JSON.stringify(mod).slice(0, 200));
+  assert("read_data also carries lume_module schema",
+    (ok(await call("read_data", { input: {} })).lume_module?.exports || []).length === 4);
 
   // ── 负例 1：语义悬空 → gate REJECT（可修复 reason）──
   let r = ok(await call("generate_program", { input: { program: { lang: "lume", label: "dangling", source: danglingSource } } }));
@@ -93,6 +108,44 @@ try {
   r = ok(await call("machine_verify", { input: {} }));
   assert("type error → gate REJECT", r.verdict === "reject", `got ${r.verdict}`);
   assert("reject carries a fixable reason (type check)", /type|FAIL/i.test(String(r.reason || "")), String(r.reason || ""));
+  assert("type-check reject carries line-level diagnostics",
+    Array.isArray(r.diagnostics) && r.diagnostics.some(d => /not assignable/.test(d)) && /not assignable/.test(String(r.reason || "")),
+    JSON.stringify({ reason: r.reason, diagnostics: r.diagnostics }));
+
+  // ── 多文件应用（modules）：入口 import 模块 → gate PASS → execute ──
+  const statsModule = `export func mean_of(xs: float[]): float {
+  let s: float = 0.0;
+  let i: int = 0;
+  while (i < len(xs)) { s = s + xs[i]; i = i + 1; }
+  if (len(xs) == 0) { return 0.0; }
+  return s / float(len(xs));
+}
+`;
+  const appSource = `import "lib/stats.lume" as stats;
+import "../data/generated/sales.lume" as data;
+let m: float = stats.mean_of(data.PRICE);
+print("mean_price = " + str(m));
+`;
+  r = ok(await call("generate_program", { input: { program: { lang: "lume", label: "multi-module", source: appSource,
+    modules: { "lib/stats.lume": statsModule } } } }));
+  assert("generate_program accepts modules and writes them under build/",
+    Array.isArray(r.modules_written) && r.modules_written.join(",") === "lib/stats.lume" && existsSync(join(HERE, "build", "lib", "stats.lume")),
+    JSON.stringify(r).slice(0, 200));
+  // 负例：漏了 program 包装（lang/source 在 input 顶层）→ 显式报错，不静默回落 describe 示例
+  const flat = await call("generate_program", { input: { lang: "lume", source: "print(1);" } });
+  assert("generate_program rejects unwrapped lang/source (no silent describe fallback)",
+    Boolean(flat.result?.isError) && /wrap the program/.test(JSON.stringify(flat.result || flat.error || "")),
+    JSON.stringify(flat).slice(0, 200));
+  // 负例：模块路径逃逸 → 拒绝
+  const escCall = await call("generate_program", { input: { program: { lang: "lume", source: "print(1);",
+    modules: { "../evil.lume": "let x: int = 1;" } } } });
+  assert("generate_program rejects module path escape", Boolean(escCall.result?.isError) || /invalid module path/.test(escCall.error?.message || ""),
+    JSON.stringify(escCall).slice(0, 200));
+  r = ok(await call("machine_verify", { input: {} }));
+  assert("multi-module app → gate PASS", r.verdict === "pass", `got ${r.verdict} ${r.reason || ""}`);
+  r = ok(await call("execute", { input: {} }));
+  assert("multi-module app executes in sandbox (imports resolved)",
+    r.exit === 0 && /^mean_price = 148\.546/m.test(String(r.stdout || "")), String(r.stdout || "").slice(0, 120));
 
   // ── 正例：真实 Lume 分析程序 → gate PASS → execute ──
   await call("generate_program", { input: { program: { lang: "lume", label: "sales-analysis", source: goodSource } } });
@@ -143,8 +196,8 @@ if (existsSync(evFile)) {
   assert("evidence records sandbox audit (allowed, restricted worker)",
     ev.sandbox?.allowed === true && ev.sandbox?.isolation?.level === "native-restricted-worker" && ev.sandbox?.action === "run_lume",
     JSON.stringify(ev.sandbox || {}).slice(0, 200));
-  assert("multi-round verify recorded (reject → pass)",
-    (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(",") === "reject,reject,pass",
+  assert("multi-round verify recorded (reject → reject → pass → pass)",
+    (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(",") === "reject,reject,pass,pass",
     (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(","));
   const vc = spawnSync("python3", ["contracts/verify-contract.py", evFile], { encoding: "utf8", cwd: HERE });
   assert("verify-contract CONTRACT INTACT", /CONTRACT INTACT/.test(vc.stdout || vc.stderr || ""), (vc.stdout || "").split("\n").slice(-2).join(" "));

@@ -65,7 +65,7 @@ try {
   notify("notifications/initialized");
 
   const list = ok(await rpc("tools/list"));
-  assert("tools/list exposes 4 tools", list.tools?.length === 4);
+  assert("tools/list exposes 5 tools", list.tools?.length === 5);
 
   // ── 第一版：含负值（异常未过滤）——应 REJECT（E2 出错→修复前提）──
   const bad = { op: "describe", label: "auto-loop", data: [30, -5, 40, 25] };
