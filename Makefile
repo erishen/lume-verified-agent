@@ -46,7 +46,7 @@
 #   make demo-sandbox      # P4: restricted worker + path/env allowlists + secret guard
 #   make demo-sandbox-deny # P4 counter-examples: path escape + resource limit exceeded
 #   make demo-redteam      # External validation: independent Red Team Agent -> attack log in Evidence (RT-1)
-#   make demo-eval-plugins # Evaluator plugin system: numeric metrics + domain rules + independent oracle
+#   make demo-eval-plugins # Evaluator plugin system: data shape + numeric metrics + domain rules + independent oracle
 #   make demo-eval-plugins-reject  # Evaluator counter-examples: domain violation / oracle data mismatch
 #   make demo-trustroot     # Trust root: append-only event log + read-only evidence store + trusted timestamp
 #   make demo-trustroot-tamper  # Trust-root counter-example: tamper append-log -> hash chain breaks
@@ -751,12 +751,12 @@ demo-redteam:
 # numeric-metrics（数值指标）+ domain-rules（领域约束/类别聚合一致性）+
 # oracle-diff（独立数据源 + 独立实现重算比对）；契约 EV-7 校验 verdict 自洽。
 demo-eval-plugins:
-	@echo "Plugin-based independent Evaluator: numeric metrics + domain rules + independent oracle (EV-7)"
+	@echo "Plugin-based independent Evaluator: data shape + numeric metrics + domain rules + independent oracle (EV-7)"
 	@make clean >/dev/null 2>&1
 	@bash $(S)/agent-run.sh >/tmp/ep.log 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); node evaluator/evaluate-plugins.mjs "$$EV" | tail -1
 	@EV=$$(ls -t evidence/*.json | head -1); python3 contracts/verify-contract.py "$$EV" | tail -1
-	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); v=e['evaluation_plugins']; ok=v['verdict']=='accept' and len(v['plugins'])==4 and v.get('spec_sha256_ok') and all(c['ok'] for p in v['plugins'] for c in p['checks']); print('EVALUATOR PLUGINS OK' if ok else 'EVALUATOR PLUGINS FAIL', '- %d plugins, %d/%d checks passed, spec intact' % (len(v['plugins']), sum(1 for p in v['plugins'] for c in p['checks'] if c['ok']), sum(len(p['checks']) for p in v['plugins'])))"
+	@EV=$$(ls -t evidence/*.json | head -1); python3 -c "import json; e=json.load(open('$$EV')); s=json.load(open('evaluator/acceptance-plugins.json')); v=e['evaluation_plugins']; ok=v['verdict']=='accept' and len(v['plugins'])==len(s['plugins']) and v.get('spec_sha256_ok') and all(c['ok'] for p in v['plugins'] for c in p['checks']); print('EVALUATOR PLUGINS OK' if ok else 'EVALUATOR PLUGINS FAIL', '- %d plugins, %d/%d checks passed, spec intact' % (len(v['plugins']), sum(1 for p in v['plugins'] for c in p['checks'] if c['ok']), sum(len(p['checks']) for p in v['plugins'])))"
 
 # Evaluator 反例：领域规则违反 / 独立预言机数据源与 Agent 结果不符 → REJECT
 demo-eval-plugins-reject:

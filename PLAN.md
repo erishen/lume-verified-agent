@@ -231,10 +231,11 @@ agent.chain =
   0 bypassed）+ CI 步骤。**诚实口径**：脚本化可复现攻击驱动（覆盖已知攻击面），非自主
   发现未知 0-day 的 LLM Red Team Agent，不替代真实渗透测试。
 - **A19. 独立 Evaluator 插件体系**：**已实现**（见 §5）——`evaluator/evaluate-plugins.mjs`
-  依赖注入运行器 + `evaluator/acceptance-plugins.json` + 三个插件（`numeric-metrics`
-  数值指标；`domain-rules` 业务约束 + 类别聚合一致性独立重算；`oracle-diff` 独立数据源 +
-  独立实现重算比对，`LUME_EVAL_ORACLE_DATA` 可注入），结果写 `evidence.evaluation_plugins`，
-  `verify-contract.py` EV-7 自洽；`make demo-eval-plugins`（3 插件 11/11 checks, accept）/
+  依赖注入运行器 + `evaluator/acceptance-plugins.json` + 四个插件（`data-shape`
+  数据形态/完整性；`numeric-metrics` 数值指标；`domain-rules` 业务约束 + 类别聚合一致性
+  独立重算；`oracle-diff` 独立数据源 + 独立实现重算比对，`LUME_EVAL_ORACLE_DATA` 可注入），
+  结果写 `evidence.evaluation_plugins`，`verify-contract.py` EV-7 自洽；
+  `make demo-eval-plugins`（4 插件 14/14 checks, accept）/
   `demo-eval-plugins-reject`（领域规则违反 / 预言机数据源不符 → reject）。
   **诚实口径**：插件表达可形式化领域规则与独立预言机；复杂业务决策仍需更丰富规则/数据/
   测试预言机，不替代人工验收。

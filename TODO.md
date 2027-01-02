@@ -90,7 +90,7 @@
 
 **现状（已核实的开放问题）**
 - Evaluator 用固定 CSV 指标（rows=5 / total_units=710 / mean_price=151.5），`acceptance-criteria.json` **无来源 / 无签名 / 无版本化**——「标准本身的可信度」是最大开放问题。
-- 插件已支持 `numeric-metrics` / `domain-rules` / `oracle-diff`（独立数据源 + 独立实现交叉验证），但 demo 仍是 CSV 数值检查器；距真实业务的独立验收仍有距离。
+- 插件已支持 `data-shape` / `numeric-metrics` / `domain-rules` / `oracle-diff`（数据形态 + 数值指标 + 领域规则 + 独立数据源交叉验证），但 demo 仍是 CSV 数值检查器；距真实业务的独立验收仍有距离。
 
 **动作**
 1. 找真实领域闭环（如新能源功率预测 / 量化策略回测，具体以业务侧为准）：数据源版本、预测误差（MAE/RMSE）、收益风险约束、偏差考核、独立聚合复算。✅（已完成 2026-12-31：新能源预测 + 交易策略——`data/raw/energy_forecast.lume` 参考数据，MAE/RMSE + return/drawdown + 数据版本）
