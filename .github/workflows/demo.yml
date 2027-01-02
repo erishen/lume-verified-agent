@@ -577,7 +577,7 @@ jobs:
           EV=$(ls -t evidence/*.json | head -1)
           node evaluator/evaluate-plugins.mjs "$EV" >/tmp/ep-res.log 2>&1 || { echo "::error::eval-plugins should accept"; cat /tmp/ep-res.log; exit 1; }
           python3 contracts/verify-contract.py "$EV" | grep -q "CONTRACT INTACT" || { echo "::error::eval-plugins contract broken"; exit 1; }
-          python3 -c "import json; v=json.load(open('$EV'))['evaluation_plugins']; n=sum(len(p['checks']) for p in v['plugins']); assert v['verdict']=='accept' and len(v['plugins'])==3 and all(c['ok'] for p in v['plugins'] for c in p['checks']), 'all plugin checks should pass'; print('OK: plugin-based independent Evaluator (%d plugins, %d/%d checks, EV-7 intact)' % (len(v['plugins']), n, n))"
+          python3 -c "import json; v=json.load(open('$EV'))['evaluation_plugins']; spec=json.load(open('evaluator/acceptance-plugins.json')); n=sum(len(p['checks']) for p in v['plugins']); assert v['verdict']=='accept' and len(v['plugins'])==len(spec['plugins']) and all(c['ok'] for p in v['plugins'] for c in p['checks']), 'all plugin checks should pass'; print('OK: plugin-based independent Evaluator (%d plugins, %d/%d checks, EV-7 intact)' % (len(v['plugins']), n, n))"
           # ㉙ Evaluator 反例：独立预言机数据源不符 -> REJECT（链条完整 ≠ 任务正确）
           make clean >/dev/null 2>&1 || true
           bash scripts/agent-run.sh >/tmp/ep-o.log 2>&1 || { echo "::error::eval-plugins deny run failed"; cat /tmp/ep-o.log; exit 1; }
