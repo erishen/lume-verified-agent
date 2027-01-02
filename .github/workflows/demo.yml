@@ -672,3 +672,6 @@ jobs:
           else
             echo "::error::tamper should break remote attestation"; exit 1
           fi
+
+      - name: Regression suite — MCP gateway / Lume source loop / acceptance / sandbox / replay / hardening / trust domain
+        run: make check-regression

@@ -330,7 +330,7 @@ Ed25519-signs the evidence. Two isolation tiers:
   oracle run with `--kms-url` and **no key file**: the private key never leaves the cloud KMS
   (Tencent `SignByAsymmetricKey` / Aliyun `AsymmetricSign`, EC P-256 + SHA-256 digest), the host
   holds only API credentials. `verify-attestation --pub` accepts Ed25519 or ECDSA P-256 keys.
-  `make demo-kms-signing` (29 assertions; TC3/ACS3 request signing verified against local mock
+  `make demo-kms-signing` (30 assertions; TC3/ACS3 request signing verified against local mock
   endpoints — **not called against a real cloud account**); see `docs/kms-signing.md`. This is a
   hardening of L2a (who signed), not L2b (what code ran).
 - **L2a low-cost hardening (no cloud KMS)**: `keygen --encrypt` writes the private key as
@@ -1012,6 +1012,10 @@ make demo-kms-signing
 
 # L2a hardening (no cloud KMS): passphrase-encrypted private key + bearer token + bind/permission guards
 make demo-oracle-hardening
+
+# One-shot deterministic regression (MCP gateway / Lume source loop / acceptance / sandbox / replay / hardening / trust domain)
+# NOTE: most demos call `make clean` (wipes build/ and evidence/) — back up evidence/ before running locally
+make check-regression
 
 # P2 generic Evaluator: task registry -> criteria artifact -> plugin pipeline ACCEPT
 make demo-eval-task

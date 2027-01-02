@@ -32,6 +32,7 @@ const WORK = join(HERE, "build", "cross-domain");
 const BUNDLE = join(WORK, "bundle");
 const ORACLE_NAME = "lume-oracle-crossdomain";
 const ORACLE_PORT = 8735;
+const ORACLE_TOKEN = "cross-domain-oracle-token-4f2b9c";   // 非回环绑定（容器内 0.0.0.0）必须带令牌
 
 let pass = 0, fail = 0;
 function assert(name, cond, detail = "") {
@@ -80,6 +81,7 @@ const startOracle = docker([
   "node:24-slim",
   "node", "/attestation/signing-oracle-server.mjs",
   "--key", "/key/attest.key", "--pub", "/key/attest.pub", "--port", "8734", "--host", "0.0.0.0",
+  "--token", ORACLE_TOKEN,
 ]);
 assert("C1 oracle container started", startOracle.status === 0, startOracle.out);
 
@@ -98,7 +100,7 @@ writeFileSync(trustedPub, pubPem || "");
 try {
   // ── 3. 执行侧（Host）经 HTTP 请求签名（客户端从不接触私钥）──
   const signedEv = join(WORK, "evidence-signed.json");
-  const signRes = run("node", ["attestation/oracle-client.mjs", "sign", evFile, "--url", `http://127.0.0.1:${ORACLE_PORT}`, "-o", signedEv]);
+  const signRes = run("node", ["attestation/oracle-client.mjs", "sign", evFile, "--url", `http://127.0.0.1:${ORACLE_PORT}`, "--token", ORACLE_TOKEN, "-o", signedEv]);
   assert("C1 host signs evidence via oracle container (client never touches key)", signRes.status === 0, signRes.out);
   const signed = JSON.parse(readFileSync(signedEv, "utf8"));
   assert("C1 attestation present with remote signer", signed.attestation?.signer === "remote-signing-oracle" && !!signed.attestation?.signature);
@@ -132,7 +134,8 @@ try {
   const hasExec = allFiles.some(f => /^(gateway|sandbox|adapters|scripts|auth)\//.test(f));
   const hasKey = allFiles.some(f => /\.key$/.test(f));
   let hasPriv = false;
-  for (const f of allFiles) if (/PRIVATE KEY/.test(readFileSync(join(BUNDLE, f), "utf8"))) hasPriv = true;
+  // 检测真实 PEM 私钥块（含 base64 主体），而不是源码里出现 "PRIVATE KEY" 字样（lib.mjs 的检测正则）
+  for (const f of allFiles) if (/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[A-Za-z0-9+/=\s]{40,}-----END/.test(readFileSync(join(BUNDLE, f), "utf8"))) hasPriv = true;
   assert("C8 verifier bundle has NO execution-side code", !hasExec, allFiles.join(","));
   assert("C8 verifier bundle has NO private key", !hasKey && !hasPriv);
 

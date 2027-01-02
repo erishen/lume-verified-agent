@@ -62,7 +62,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: lume-session-check lume-app-session-check lume-orders-session-check check-acceptance demo-acceptance-template demo-lume-app demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
+.PHONY: check-regression lume-session-check lume-app-session-check lume-orders-session-check check-acceptance demo-acceptance-template demo-lume-app demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -808,6 +808,21 @@ demo-eval-plugins-reject:
 	@make clean >/dev/null 2>&1
 	@bash $(S)/agent-run.sh >/tmp/ep-o.log 2>&1
 	@EV=$$(ls -t evidence/*.json | head -1); LUME_EVAL_ORACLE_DATA=data/wrong-sample.lume node evaluator/evaluate-plugins.mjs "$$EV" >/tmp/ep-o-res.log 2>&1 && echo "UNEXPECTED ACCEPT" || echo "ORACLE MISMATCH REJECT — $$(head -1 /tmp/ep-o-res.log)"
+
+# 一键回归：新增能力的确定性套件（不含真实 OpenCode 会话，CI 与本地通用）。
+# 注意：其中多数 demo 会 `make clean`（清空 build/ 与 evidence/）；本地运行前请备份 evidence/。
+check-regression:
+	@echo "Regression suite: MCP gateway / Lume source loop / acceptance template / sandbox / replay / hardening / trust domain / evaluator"
+	@for t in demo-mcp demo-mcp-deny demo-mcp-spoof demo-mcp-sdk demo-autonomous-loop \
+	          demo-lume-program demo-lume-app demo-acceptance-template check-acceptance \
+	          demo-eval-task demo-eval-task-tamper demo-eval-plugins demo-eval-plugins-reject \
+	          demo-sandbox demo-sandbox-deny demo-replay demo-replay-mismatch \
+	          demo-trust-domain demo-kms-signing demo-oracle-hardening demo-redteam \
+	          demo-trustroot demo-attest demo-attest-remote demo-cross-domain; do \
+	  printf '%-28s ' "$$t"; \
+	  if out=$$(make $$t 2>&1); then echo "OK"; else echo "FAIL"; echo "$$out" | tail -15; exit 1; fi; \
+	done
+	@echo "REGRESSION SUITE OK"
 
 clean:
 	@rm -rf $(HERE)build $(HERE)evidence

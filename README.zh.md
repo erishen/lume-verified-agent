@@ -272,7 +272,7 @@ planning (agent-001 根)
 - **L2a 加固：云 KMS 托管签名私钥**：`attestation/kms-proxy.mjs` 让签名预言机以 `--kms-url`
   运行且**不持有任何密钥文件**——私钥不出云 KMS（腾讯云 `SignByAsymmetricKey` / 阿里云
   `AsymmetricSign`，EC P-256 + SHA-256 摘要），主机只持 API 凭据。`verify-attestation --pub`
-  同时接受 Ed25519 与 ECDSA P-256 公钥。`make demo-kms-signing`（29 断言；TC3/ACS3 请求签名
+  同时接受 Ed25519 与 ECDSA P-256 公钥。`make demo-kms-signing`（30 断言；TC3/ACS3 请求签名
   用本地 mock 端点独立校验，**未用真实云账号调用过**）；见 `docs/kms-signing.md`。这是 L2a
   的加固（谁签的），不是 L2b（签名时跑的是哪段代码）。
 - **L2a 低成本加固（不买云 KMS）**：`keygen --encrypt` 把私钥写成口令加密的 PKCS#8
@@ -699,6 +699,10 @@ make demo-attest
 
 # P2 Attestation（远端签名服务）：私钥只在服务端（HTTP）→ 外部公钥独立验证
 make demo-attest-remote
+
+# 一键回归（MCP 网关 / Lume 源码闭环 / 验收模板 / 沙箱 / 重放 / 加固 / 信任域）
+# 注意：其中多数 demo 会 `make clean`（清空 build/ 与 evidence/），本地运行前先备份 evidence/
+make check-regression
 
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）
 make demo-llm
