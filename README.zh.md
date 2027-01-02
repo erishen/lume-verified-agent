@@ -275,6 +275,10 @@ planning (agent-001 根)
   同时接受 Ed25519 与 ECDSA P-256 公钥。`make demo-kms-signing`（29 断言；TC3/ACS3 请求签名
   用本地 mock 端点独立校验，**未用真实云账号调用过**）；见 `docs/kms-signing.md`。这是 L2a
   的加固（谁签的），不是 L2b（签名时跑的是哪段代码）。
+- **L2a 低成本加固（不买云 KMS）**：`keygen --encrypt` 把私钥写成口令加密的 PKCS#8
+  （`ENCRYPTED PRIVATE KEY`，AES-256-CBC）；预言机从 env / `--passphrase-fd` / TTY 读口令（不接受 argv），
+  拒绝组/其他可读的密钥文件，`/sign` 需要 `Authorization: Bearer`（`--token` / `LUME_ORACLE_TOKEN`），
+  非回环绑定无令牌拒绝启动。`make demo-oracle-hardening`（33 断言）；见 `docs/oracle-hardening.md`。
 - 强度分层：L0 tamper-evident（默认）→ L1 HMAC（`LUME_EVIDENCE_KEY`）→ L2 attested（本实现）；
   `make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP）。诚实口径：本机进程/
   文件隔离 = **参考实现**；真正跨机器 / 硬件级隔离需 TEE（`docs/design-p2.md` §3 方案 B 仍为设计）。

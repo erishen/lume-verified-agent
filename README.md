@@ -333,6 +333,12 @@ Ed25519-signs the evidence. Two isolation tiers:
   `make demo-kms-signing` (29 assertions; TC3/ACS3 request signing verified against local mock
   endpoints — **not called against a real cloud account**); see `docs/kms-signing.md`. This is a
   hardening of L2a (who signed), not L2b (what code ran).
+- **L2a low-cost hardening (no cloud KMS)**: `keygen --encrypt` writes the private key as
+  passphrase-encrypted PKCS#8 (`ENCRYPTED PRIVATE KEY`, AES-256-CBC); the oracle reads the
+  passphrase from env / `--passphrase-fd` / TTY (never argv), refuses key files readable by
+  group/others, requires `Authorization: Bearer` (`--token` / `LUME_ORACLE_TOKEN`) for `/sign`,
+  and refuses non-loopback binds without a token. `make demo-oracle-hardening` (33 assertions);
+  see `docs/oracle-hardening.md`.
 - Strength ladder: L0 tamper-evident (default) → L1 HMAC (`LUME_EVIDENCE_KEY`) → L2 attested
   (this implementation); `make demo-attest` (local process) / `make demo-attest-remote` (HTTP).
   Honest scope: local process/file isolation = a **reference implementation**; true cross-machine /
@@ -1003,6 +1009,9 @@ make demo-trust-domain
 
 # L2a hardening: signing key held by cloud KMS (Tencent/Aliyun adapters, mock endpoints verify TC3/ACS3)
 make demo-kms-signing
+
+# L2a hardening (no cloud KMS): passphrase-encrypted private key + bearer token + bind/permission guards
+make demo-oracle-hardening
 
 # P2 generic Evaluator: task registry -> criteria artifact -> plugin pipeline ACCEPT
 make demo-eval-task

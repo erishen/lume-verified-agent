@@ -26,8 +26,8 @@ export function attestationPayload(evidence) {
   return canon(copy);
 }
 
-export function ed25519Sign(payload, pem) {
-  const key = createPrivateKey(pem);
+export function ed25519Sign(payload, pem, passphrase) {
+  const key = createPrivateKey(passphrase !== undefined ? { key: pem, passphrase } : pem);
   return sign(null, Buffer.from(payload, "utf8"), key).toString("hex");
 }
 export function ed25519Verify(payload, sigHex, pubPem) {
@@ -48,8 +48,8 @@ export function keyAlgo(pubPem) {
   }
   return `unsupported:${t}`;
 }
-export function signWithKey(payload, privPem) {
-  const key = createPrivateKey(privPem);
+export function signWithKey(payload, privPem, passphrase) {
+  const key = createPrivateKey(passphrase !== undefined ? { key: privPem, passphrase } : privPem);
   const t = key.asymmetricKeyType;
   if (t === "ed25519") return sign(null, Buffer.from(payload, "utf8"), key).toString("hex");
   if (t === "ec") return sign("sha256", Buffer.from(payload, "utf8"), key).toString("hex");
@@ -61,4 +61,38 @@ export function verifyWithKey(payload, sigHex, pubPem) {
   if (t === "ed25519") return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(sigHex, "hex"));
   if (t === "ec") return verify("sha256", Buffer.from(payload, "utf8"), key, Buffer.from(sigHex, "hex"));
   return false;
+}
+
+// 私钥文件是否被口令加密（PKCS#8 EncryptedPrivateKeyInfo）
+export function isEncryptedPem(pem) {
+  return /-----BEGIN ENCRYPTED PRIVATE KEY-----/.test(pem);
+}
+
+// 读取口令（不进入 argv / 不写盘）：环境变量 → --passphrase-fd 指定 fd → TTY 隐藏输入。
+// 返回 undefined 表示调用方未提供（明文密钥路径）。
+export async function readPassphrase(envVar = "LUME_ORACLE_PASSPHRASE", fdArg) {
+  if (process.env[envVar] !== undefined && process.env[envVar] !== "") return process.env[envVar];
+  if (fdArg !== undefined) {
+    const { readFileSync } = await import("node:fs");
+    const raw = readFileSync(parseInt(fdArg, 10), "utf8");
+    return raw.split(/\r?\n/)[0];
+  }
+  if (process.stdin.isTTY) {
+    process.stderr.write("oracle passphrase: ");
+    const stdin = process.stdin;
+    stdin.setRawMode(true); stdin.resume();
+    let buf = "";
+    await new Promise((resolve) => {
+      const onData = (chunk) => {
+        const ch = chunk.toString("utf8");
+        if (ch === "\r" || ch === "\n") { stdin.setRawMode(false); stdin.pause(); stdin.removeListener("data", onData); process.stderr.write("\n"); resolve(); return; }
+        if (ch === "\u0003") { process.stderr.write("\n"); process.exit(130); }
+        if (ch === "\u007f" || ch === "\b") { buf = buf.slice(0, -1); return; }
+        buf += ch;
+      };
+      stdin.on("data", onData);
+    });
+    return buf;
+  }
+  return undefined;
 }

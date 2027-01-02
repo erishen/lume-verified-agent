@@ -447,6 +447,11 @@ demo-kms-signing:
 	@echo "L2a hardening: signing key held by cloud KMS (Tencent/Aliyun adapters; mock endpoints verify TC3/ACS3 request signing)"
 	@node scripts/test-kms-signing.mjs
 
+# L2a 低成本加固（不买云 KMS）：口令加密私钥（PKCS#8）+ 访问令牌 + 非回环绑定强制认证 + 私钥权限检查。
+demo-oracle-hardening:
+	@echo "L2a hardening (no cloud KMS): passphrase-encrypted private key + bearer token + bind/permission guards"
+	@node scripts/test-oracle-hardening.mjs
+
 # ── P1 动作 5：信任域独立边界 ──
 # 验证侧（verify/attest/evaluate/replay）与执行侧（agent/gateway/sandbox/adapters）
 # 的信任域边界：验证侧不依赖执行侧代码、不引用私钥、验证用外部公钥、私钥只在预言机服务端。
