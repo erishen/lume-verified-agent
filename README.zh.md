@@ -38,6 +38,34 @@ agent.chain =
 为什么执行、用了什么输入和工具、是否经过授权、执行的代码是否经过验证、实际产生什么结果、
 能否完整复现和审计。**
 
+## 快速开始（一条命令，无需 LLM）
+
+**环境**：Node.js（>= 20）+ `make` + `python3`；把 `lume-core` clone 到本仓库同级（或 `export LUME_CORE=/path/to/lume-core`）并构建一次（`make -C ../lume-core`）。脚本回放不需要 LLM；`make demo-llm` 与 OpenCode 闭环需要外部 Agent / LLM。
+
+```bash
+make demo                     # planning -> codegen -> gate -> build -> run -> evidence -> verify-chain（期望 CHAIN INTACT）
+make demo-eval                # 独立 Evaluator 验收结果                                          （期望 EVALUATION ACCEPT）
+make demo-eval-wrong-source   # 错误数据源：链条完整但任务被拒                                   （期望 CONTRACT INTACT + EVALUATION REJECT）
+```
+
+预期输出（节选，2027-01-02 本机运行）：
+
+```text
+CONTRACT INTACT — evidence satisfies the language-agnostic contract
+EVALUATION ACCEPT — task meets acceptance criteria
+
+CONTRACT INTACT — evidence satisfies the language-agnostic contract
+EVALUATION REJECT — chain intact, task does NOT meet acceptance criteria (full evidence != correct agent)
+```
+
+**三个最有说服力的实验**（都能一条命令复现）：
+
+- `make demo-autonomous-loop` —— OpenCode MCP stdio 闭环的网关侧回放：规划 → `machine_verify` REJECT → 自行修复 → PASS → 网关侧 evidence → Independent Evaluator **ACCEPT**（真实 OpenCode 会话记录见文章）。
+- `make demo-eval-wrong-source` —— 链条完整 ≠ 任务正确（full evidence != correct agent）。
+- `make demo-cross-machine` —— 三台物理机 A/B/C、私钥物理分离、带外 pin、X.509 根 CA 链 + CRL + OCSP，**83/83** 断言。
+
+**测试覆盖与已知限制**：实现状态总表与诚实边界见文章（[AI Agent 治理与可审计性](https://erishen.cn/lume-verified-agent/)）；本文是参考实现，不是生产级安全认证，L2b TEE 未实现，sha256 链是 tamper-evident 不是签名。按能力划分的状态以文章「实现状态总表」为唯一事实来源；L5 自评（`make l5-report`）**保持 Partial**。
+
 ## Agent 身份与工具调用来源认证
 
 每个工具调用不只记录「发生了什么」，还记录**谁/用什么发起的、是否授权**：
@@ -752,6 +780,6 @@ Lume 原生后端对 **struct 数组元素的字段访问**（`rows[i].field`）
 ## 相关文章
 
 - [Verified Agent 落地：让一个 Agent 完成真实任务，而且每一步都可审计](https://erishen.cn/lume-verified-agent/)
-- [Verified Agent 架构速览：让 Agent 完成任务，并证明过程与交付都可信](https://erishen.cn/verified-agent-architecture/)
+- [Verified Agent 架构导读：Core / Governance / Trust（含 5 分钟入口）](https://erishen.cn/verified-agent-architecture/)
 - [Verified 专题（建议阅读顺序）](https://erishen.cn/series/verified/)
 - 在线项目页：[erishen.cn/projects/verified-agent](https://erishen.cn/projects/verified-agent/)

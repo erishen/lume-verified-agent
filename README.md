@@ -41,6 +41,34 @@ answers: *why this Agent acted, what input and tools it used, whether they were
 authorized, whether the code it ran was verified, what result it produced, and
 whether it can be fully reproduced and audited.*
 
+## Quick start (one command, no LLM)
+
+**Requirements**: Node.js (>= 20) + `make` + `python3`; `lume-core` cloned next to this repo (or `export LUME_CORE=/path/to/lume-core`) and built once (`make -C ../lume-core`). The scripted demos need no LLM; `make demo-llm` and the OpenCode loop use an external agent / LLM.
+
+```bash
+make demo                     # planning -> codegen -> gate -> build -> run -> evidence -> verify-chain  (expect CHAIN INTACT)
+make demo-eval                # independent evaluator on the result                                   (expect EVALUATION ACCEPT)
+make demo-eval-wrong-source   # wrong data source: chain intact, task rejected                       (expect CONTRACT INTACT + EVALUATION REJECT)
+```
+
+Expected output (excerpt, run on 2027-01-02):
+
+```text
+CONTRACT INTACT — evidence satisfies the language-agnostic contract
+EVALUATION ACCEPT — task meets acceptance criteria
+
+CONTRACT INTACT — evidence satisfies the language-agnostic contract
+EVALUATION REJECT — chain intact, task does NOT meet acceptance criteria (full evidence != correct agent)
+```
+
+**Three headline experiments** (each reproducible with one command):
+
+- `make demo-autonomous-loop` — gateway-side replay of the OpenCode MCP stdio loop: plan → `machine_verify` REJECT → self-repair → PASS → gateway-side evidence → Independent Evaluator **ACCEPT** (the real OpenCode session is recorded in the write-up).
+- `make demo-eval-wrong-source` — an intact chain is not a correct task (full evidence != correct agent).
+- `make demo-cross-machine` — three physical machines A/B/C, physical key separation, out-of-band pins, X.509 root CA chain + CRL + OCSP, **83/83** assertions.
+
+**Test coverage & known limits**: see the implementation status table and honest boundaries in the write-up ([AI Agent Governance and Auditability](https://erishen.cn/lume-verified-agent-en/)); this is a reference implementation, not a production security certification, L2b TEE is not implemented, and the sha256 chain is tamper-evident, not a signature. Status per capability lives in the article's "Implementation status table" (single source of truth); the L5 self-assessment (`make l5-report`) stays **Partial**.
+
 ## Agent identity & tool-call source authentication
 
 Each tool call records **who/what invoked it and with what authority**, not just
@@ -693,10 +721,10 @@ attack log inside Evidence**:
   （attest.pub/ts.pub/exec-keys.json 摘要）背书，A 以首次带外 pin 的 `root.pub` 验签 + 核对摘要；
   **PKI 升级**：B 的根 CA 给 attest/ts/root 密钥签叶子证书（含有效期），A 以带外 pin 的根 CA 证书做
   证书链 + 有效期 + 摘要校验；CA 数据库 + `root-ca.crl` 吊销（`-crl_check` 拒绝被吊销叶子证书）；
-  46/46 断言（篡改/密钥轮换/错误 pin/根密钥轮换/过期/攻击者 CA/CA 轮换/吊销/攻击者 CRL 负例全 BROKEN）。
+  83/83 断言（篡改/密钥轮换/错误 pin/根密钥轮换/过期/攻击者 CA/CA 轮换/吊销/攻击者 CRL 负例全 BROKEN）。
   见 `docs/cross-machine.md` 与 `docs/trust-domain.md` §9。
 - **L5 证据驱动自评（2027-01-01）**：`make l5-report`（`scripts/l5-report.mjs`）读取 `evidence/<demo>/result.json`，
-  汇总 L5 八个子项的证据状态 → `evidence/l5-report.json`；8/8 全绿但**评级保持 Partial**，
+  汇总 L5 九个子项的证据状态 → `evidence/l5-report.json`；9/9 全绿但**评级保持 Partial**，
   边界（独立运维者 / 硬件信任根 / 硬件 TEE / TOFU pin / 无公网 OCSP / 无第三方 CA）见 `docs/l5-assessment.md`。
 - **L2b / TEE 不优先**：真实接入 + 契约收敛 + 独立验收闭环前不投入硬件信任机制；L2a 签名
   预言机是当前合理上限。
