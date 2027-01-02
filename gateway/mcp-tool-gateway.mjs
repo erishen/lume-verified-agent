@@ -471,6 +471,22 @@ let finalized = false;
 function writeEvidence(reason) {
   if (finalized) return; finalized = true;
   if (!clientInfo) return;
+  // OpenCode 启动一个会话时会 spawn opencode.json 里的**全部** MCP server：
+  // 没被用到的网关也会经历 initialize + EOF/SIGTERM。若此时空会话直接写 evidence，
+  // 会把别的会话刚生成的真实证据（如 opencode-lume-app.json）覆盖成 tool_calls=[]。
+  // 保护：空会话（0 条 tool call）不覆盖已有非空证据。
+  try {
+    const newCalls = existsSync(sessionFile)
+      ? readFileSync(sessionFile, "utf8").split("\n").filter(l => l.trim()).length : 0;
+    if (newCalls === 0 && existsSync(evidenceFile)) {
+      const prev = JSON.parse(readFileSync(evidenceFile, "utf8"));
+      const prevCalls = prev?.agent?.tool_calls?.length || 0;
+      if (prevCalls > 0) {
+        process.stderr.write(`[gateway-collector] skipping empty-session evidence write (${reason}): keeping existing ${evidenceFile} (${prevCalls} tool_calls)\n`);
+        return;
+      }
+    }
+  } catch { /* 读不到旧证据就按原逻辑写 */ }
   try {
     const ev = collectEvidence({
       sessionFile, programFile, dataFile, policy: policyDefault,

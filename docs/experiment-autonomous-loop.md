@@ -86,22 +86,30 @@
 
 **下一步**：真实 LLM 驱动（子 OpenCode 会话自主决策）验证 E1-E6 的自主性——见 §8。
 
-## 8. 结果：真实自主闭环（子 OpenCode 会话，2027-01-01）
+## 8. 结果：真实自主闭环（子 OpenCode 会话）
 
 在 lume-verified-agent 目录启动子 OpenCode 会话（`opencode.json` 生效），prompt 让 OpenCode 自主调用 `read_data → generate_program → machine_verify → execute`。**OpenCode 真实驱动（非脚本）**完成完整闭环：
 
+### 当前 evidence（2027-01-02 晚重新生成，`evidence/opencode-loop.json`）
+
 | 验收 | 真实自主结果 |
 |---|---|
-| E1 自主多轮 | `tool_calls = [read_data, generate_program, machine_verify, generate_program, machine_verify, execute]`——2 轮 generate_program + 2 轮 verify（reject → pass） |
-| E2 出错→修复 | 第一轮 `machine_verify` **REJECT**（`data contains 1 negative value(s): [-5] — filter anomalies before execution`）→ OpenCode 据反馈修复（过滤负值）→ 重验 **PASS** → execute `mean = 27.5` |
+| E1 自主多轮 | `tool_calls` 共 **16**：8× `read_data`（2 ALLOW + 6 DENY：`INVALID unparseable data_range 'all' / '0-4' / ...`）+ 4× `generate_program` + 3× `machine_verify`（**reject ×2 → pass**）+ 1× `execute` |
+| E2 出错→修复 | 第一版 `machine_verify` **REJECT**（`data contains 1 negative value(s): [-5] — filter anomalies before execution`）→ OpenCode 过滤负值后重提（其中两次把程序直接放顶层、未包在 `program` 字段里，网关回落原程序仍 reject）→ 改成 `{program: {op:"describe", data:[30,40,25,15]}}` → **PASS** → execute `mean = 27.5` |
 | E3 独立收集 | `stack=opencode`、`collector=gateway-evidence-collector`、`server_authority=true`、`agent.retry="self-repaired after machine feedback"` |
 | E4 独立验收 | `evaluate-plugins.mjs --task autonomous-loop` → **ACCEPT**（3/3 checks, 2 plugins, spec INTACT） |
 | E5 可复核 | `verify-contract.py evidence/opencode-loop.json` → **CONTRACT INTACT**（mcp.server_authority ok / mcp.authority ok） |
 | E6 非 Lume 专属 | 数据 `inventory.csv`（quantity 含负值陷阱）、通用 `{op:"describe", data}` 程序 |
 
+复核：`make autonomous-session-check`。
+
 **关键观察**：
 - OpenCode **自主决策**——它没有预置序列，而是根据 `machine_verify` 的 REJECT 反馈决定修复（而非盲目 execute 失败版）。
+- **策略真的在拦**：`read_data` 传了策略无法解析的 `data_range`（`'all'`、`'0-4'` 等）被服务端 DENY（`server-registry` 授权），不是客户端自述放行。
 - **执行主体不自证**：evidence 由网关侧独立 Collector 从会话 JSONL 组装（`server_authority=true`），OpenCode 不参与 evidence 组装。
 - **独立验收**：Evaluator 插件独立解析 `output.stdout`（`parseMetric("mean")`）+ 独立读 CSV 重算 mean（`autonomous-loop.mjs`），不信任 Agent 的 planning/数据源声明。
+- **网关空会话保护（2027-01-02）**：OpenCode 会 spawn `opencode.json` 里的全部 MCP server；未被使用的网关在退出时曾把已有真实证据覆盖成 `tool_calls=[]`。已修复：空会话不覆盖已有非空 evidence（`scripts/test-lume-program-gateway.mjs` 有回归断言）。
+
+**历史记录（2027-01-01，首次真实会话）**：`tool_calls = [read_data, generate_program, machine_verify, generate_program, machine_verify, execute]`——2 轮 generate_program + 2 轮 verify（reject → pass），`mean = 27.5`。
 
 **产物**：`evidence/opencode-loop.json`（真实自主闭环证据，已写入 `evaluation_plugins` 验收结论）。

@@ -47,18 +47,21 @@ const docker = (args, opts) => run("docker", args, opts);
 
 // ── 0. 准备 evidence（优先带执行宿主回执的 auto-gateway；缺失则先跑脚本化闭环生成）──
 let evFile = process.argv[2] ? resolve(process.argv[2]) : join(HERE, "evidence", "auto-gateway.json");
-if (!existsSync(evFile)) {
+const execPubFile = join(HERE, "build", "auto-exec.pub");
+// evidence 存在但对应的构建产物（build/auto-exec.pub）已被 `make clean` 清掉时，也重新生成——
+// 否则会拿旧 evidence 去配不存在的公钥文件（C3b/C5b/C6b 会 ENOENT）。
+const staleBuildArtifact = existsSync(evFile) && !existsSync(execPubFile);
+if (!existsSync(evFile) || staleBuildArtifact) {
   const alt = join(HERE, "evidence", "opencode-loop.json");
-  if (existsSync(alt)) evFile = alt;
+  if (!staleBuildArtifact && existsSync(alt)) evFile = alt;
   else {
-    console.log("  (evidence missing — generating via test-autonomous-gateway)");
+    console.log(staleBuildArtifact ? "  (build artifact missing — regenerating via test-autonomous-gateway)" : "  (evidence missing — generating via test-autonomous-gateway)");
     run("node", ["scripts/test-autonomous-gateway.mjs"]);
     evFile = join(HERE, "evidence", "auto-gateway.json");
   }
 }
 if (!existsSync(evFile)) { console.error("no evidence available:", evFile); process.exit(2); }
 // 执行宿主公钥（外部信任根：来自执行侧发布，不取自 evidence 内嵌 public_key）
-const execPubFile = join(HERE, "build", "auto-exec.pub");
 const hasExecReceipt = Boolean(JSON.parse(readFileSync(evFile, "utf8")).execution?.receipt);
 
 rmSync(WORK, { recursive: true, force: true });

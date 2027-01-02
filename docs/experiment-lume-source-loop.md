@@ -24,7 +24,22 @@ prompt 要求只使用 `lume-gateway-lume` 的工具：写 Lume 程序（数据�
 
 ## 真实结果（2027-01-02，非脚本）
 
-### 第二轮（执行下沉 P4 受限 Worker 之后）
+### 第三轮（2027-01-02 晚，重新生成，当前 `evidence/opencode-lume-loop.json`）
+
+> 因 evidence 被 `make clean` 清掉后重新跑的真实会话；同时把 `make clean` 改为只清 `build/`（`evidence/` 默认保留）。
+
+| 项 | 结果 |
+|---|---|
+| 工具调用总数 | **4**：`lume_reference` → `generate_program` → `machine_verify` → `execute`（全部 ALLOW） |
+| machine_verify 轮次 | 1 轮：**首版即 PASS**（类型检查 / interp+text+llvm 三后端逐字节一致 / 语义核对 / parser fuzz） |
+| 最终输出 | `rows = 10` / `total_units = 1265` / `mean_price = 148.546` / 三类聚合（`Electronics: 4 items, 420 units` · `Tools: 3 items, 660 units` · `Home: 3 items, 185 units`） |
+| 执行 | `execute` ALLOW，在 P4 受限 Worker 中运行（`isolation.level=native-restricted-worker`） |
+| 契约校验 | `verify-contract.py` → **CONTRACT INTACT** |
+| 独立验收 | `--task lume-program-analysis` → **PLUGIN EVALUATION ACCEPT**（8/8 checks，2 plugins，spec INTACT） |
+
+本轮没有 REJECT 轮次（模型一次写对）。更早一次同晚会话里 OpenCode 把参数传成 `{name, arguments}` 嵌套，网关按「无 `program` 字段」回落到 describe 示例程序（执行出 `mean = 36`）；OpenCode 读网关返回后自行改成 `{program: {lang: "lume", source}}` 重提并通过——说明 prompt 明确「必须 `{program: ...}` 包装」更稳。该次证据已被本轮重新生成覆盖。
+
+### 第二轮（执行下沉 P4 受限 Worker 之后，历史记录）
 
 | 项 | 结果 |
 |---|---|
@@ -55,6 +70,7 @@ prompt 要求只使用 `lume-gateway-lume` 的工具：写 Lume 程序（数据�
 - **验证门抓到了真实代码问题**：`interp and text disagree`、`text binary exited non-zero` 是 native 后端才暴露的问题，纯解释器执行发现不了。
 - **策略不接受客户端自述已验证程序**：两次 execute 被 `DENY:program '...' is not the verified program`，原因是 Agent 在参数里传了 `verified_program`（先传了源码 sha、又传了源码字符串），覆盖了服务端默认的已验证程序路径；第三次不传该参数即 `ALLOW`。这是执行前授权的正确行为（客户端不能声明自己已验证），也说明 prompt 可以明确「不要传 verified_program」。
 - **执行主体不自证**：evidence 由网关侧 collector 从会话 JSONL 组装（`server_authority=true`），OpenCode 不参与 evidence 组装；Evaluator 插件独立读 `data/generated/sales.lume` 重算。
+- **参数包装是真实易错点**：`generate_program` 只认 `{program: {lang, source, modules?}}`；漏包装时网关向后兼容脚本化驱动（回落 describe 示例），真实 Agent 会因此先执行出示例结果再自行纠正——prompt 应显式要求包装结构。
 
 ## 诚实边界
 

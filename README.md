@@ -1014,7 +1014,7 @@ make demo-kms-signing
 make demo-oracle-hardening
 
 # One-shot deterministic regression (MCP gateway / Lume source loop / acceptance / sandbox / replay / hardening / trust domain)
-# NOTE: most demos call `make clean` (wipes build/ and evidence/) — back up evidence/ before running locally
+# NOTE: `make clean` only clears build/; evidence/ is kept (use `make clean-evidence` to remove evidence)
 make check-regression
 
 # P2 generic Evaluator: task registry -> criteria artifact -> plugin pipeline ACCEPT

@@ -701,7 +701,7 @@ make demo-attest
 make demo-attest-remote
 
 # 一键回归（MCP 网关 / Lume 源码闭环 / 验收模板 / 沙箱 / 重放 / 加固 / 信任域）
-# 注意：其中多数 demo 会 `make clean`（清空 build/ 与 evidence/），本地运行前先备份 evidence/
+# 注意：`make clean` 只清 build/，evidence/ 默认保留（需清证据时用 `make clean-evidence`）
 make check-regression
 
 # 真实 LLM 生成（需 LLM_API_KEY + OpenAI 兼容端点）

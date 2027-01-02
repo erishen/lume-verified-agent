@@ -219,6 +219,31 @@ if (existsSync(evFile)) {
   assert("evidence written", false, `no evidence at ${evFile}`);
 }
 
+// ── 空会话保护：OpenCode 会 spawn opencode.json 里所有 MCP server，未被使用的网关
+// 不能把别的会话刚生成的证据覆盖成 tool_calls=[] ──
+{
+  const guardEv = join(HERE, "build", "guard-existing-evidence.json");
+  writeFileSync(guardEv, JSON.stringify({ agent: { tool_calls: [{ seq: 1, name: "read_data" }, { seq: 2, name: "execute" }] } }));
+  const g = spawn("node", [join(HERE, "gateway", "mcp-tool-gateway.mjs"),
+    "--session", join(HERE, "build", "guard-empty-session.jsonl"),
+    "--evidence", guardEv,
+    "--program", join(HERE, "build", "guard-program.json"),
+    "--verified-program", join(HERE, "build", "guard-program.json"),
+    "--data", join(HERE, "build", "guard-data.json"),
+    "--exec-key", join(HERE, "build", "guard-exec.key"),
+    "--exec-pub", join(HERE, "build", "guard-exec.pub"),
+  ], { stdio: ["pipe", "pipe", "pipe"] });
+  let gerr = "";
+  g.stderr.on("data", d => { gerr += d.toString(); });
+  g.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", clientInfo: { name: "guard-test", version: "1" }, capabilities: {} } }) + "\n");
+  g.stdin.end();
+  await new Promise(resolve => g.on("close", resolve));
+  const after = JSON.parse(readFileSync(guardEv, "utf8"));
+  assert("empty-session gateway keeps existing evidence (no clobber to tool_calls=[])",
+    after.agent?.tool_calls?.length === 2 && /skipping empty-session evidence write/.test(gerr),
+    gerr.trim().split("\n").slice(-2).join(" "));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (gwErr.trim()) process.stderr.write("[gateway] " + gwErr.trim().split("\n").slice(-3).join("\n") + "\n");
 process.exit(fail ? 1 : 0);
