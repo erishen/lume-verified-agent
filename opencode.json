@@ -4,12 +4,37 @@
     "lume-gateway": {
       "type": "local",
       "command": [
-        "node", "gateway/mcp-tool-gateway.mjs",
-        "--session", "build/opencode-session.jsonl",
-        "--evidence", "evidence/opencode-loop.json",
-        "--program", "build/opencode-program.json",
-        "--verified-program", "build/opencode-program.json",
-        "--data", "build/opencode-data.json"
+        "node",
+        "gateway/mcp-tool-gateway.mjs",
+        "--session",
+        "build/opencode-session.jsonl",
+        "--evidence",
+        "evidence/opencode-loop.json",
+        "--program",
+        "build/opencode-program.json",
+        "--verified-program",
+        "build/opencode-program.json",
+        "--data",
+        "build/opencode-data.json"
+      ],
+      "environment": {},
+      "enabled": true
+    },
+    "lume-gateway-lume": {
+      "type": "local",
+      "command": [
+        "node",
+        "gateway/mcp-tool-gateway.mjs",
+        "--session",
+        "build/opencode-lume-session.jsonl",
+        "--evidence",
+        "evidence/opencode-lume-loop.json",
+        "--program",
+        "build/opencode-lume-program.json",
+        "--verified-program",
+        "build/opencode-lume-program.json",
+        "--data",
+        "build/opencode-lume-data.json"
       ],
       "environment": {},
       "enabled": true

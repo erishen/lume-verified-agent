@@ -44,5 +44,5 @@ make demo-lume-program
 
 - 仍是**参考实现**：Lume 源码在网关宿主进程内执行（`spawnSync` + 30s 超时），未下沉到 P4 沙箱 Worker；执行宿主容器化路径（`--exec-host-url`）目前只支持 describe 程序。
 - 验收标准仍依赖**任务专属** `acceptance-*.json` 与独立插件；`lume-program-analysis` 是第三个任务夹具，不代表任意 Lume 任务的通用验收。
-- 真实 OpenCode 会话驱动 `lang=lume` 的自主「写代码 → 被拒 → 修复」链路尚未实跑（脚本化驱动已验证网关行为）；`make demo-autonomous-loop` 的网关侧回放结论不变。
+- 真实 OpenCode 会话驱动 `lang=lume` 的自主「写代码 → 被拒 → 修复」链路已完成一次实跑（2027-01-02，23 轮 machine_verify，17 次 REJECT → PASS，CONTRACT INTACT + ACCEPT），见 `docs/experiment-lume-source-loop.md`；`make demo-autonomous-loop` 的网关侧回放结论不变。
 - 不引入完整 MCP SDK / OAuth；L2b TEE 未实现。

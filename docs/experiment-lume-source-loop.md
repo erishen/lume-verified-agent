@@ -1,0 +1,50 @@
+# 实验：真实 OpenCode 会话提交 Lume 源码（lang=lume）自主闭环
+
+> 2027-01-02。前序实验（`docs/experiment-autonomous-loop.md`）验证了真实 OpenCode 提交受约束
+> `{op:"describe"}` 程序；本实验验证**真实 Lume 源码**路径：OpenCode 自主写 Lume 代码 →
+> 网关调用 lume-core 机器验证门 → 被拒后按 reason 修复 → 通过 → 执行 → 独立验收。
+
+## 配置
+
+项目级 `opencode.json` 增加第二个 MCP server `lume-gateway-lume`（独立 session/evidence/program 文件）：
+
+```
+node gateway/mcp-tool-gateway.mjs
+  --session build/opencode-lume-session.jsonl
+  --evidence evidence/opencode-lume-loop.json
+  --program build/opencode-lume-program.json
+  --verified-program build/opencode-lume-program.json
+  --data build/opencode-lume-data.json
+```
+
+运行方式（OpenCode CLI v2.7.0，`opencode run --standalone --auto`，模型 sensenova-6.8-flash-lite），
+prompt 要求只使用 `lume-gateway-lume` 的工具：写 Lume 程序（数据源 `data/generated/sales.lume`，
+输出 `rows / total_units / mean_price` + 按类别聚合 + 至少一条 `//@semantic`），
+`generate_program → machine_verify → execute`，被拒时按 reason 修复。
+
+## 真实结果（2027-01-02，非脚本）
+
+| 项 | 结果 |
+|---|---|
+| 工具调用总数 | **49**：24× generate_program、23× machine_verify、3× execute（其中 2 次 DENY、1 次 ALLOW） |
+| machine_verify 轮次 | 23 轮：**17 次 REJECT → 最终 PASS**（另有多次中途 pass 后继续改） |
+| REJECT 原因（真实 gate 输出） | `type check rejected`（字符串绑定/`push` 类型标注）· `text refused to compile` · `text binary exited non-zero` · `interp and text disagree` · `semantic 'nonneg_rows' refers to no name defined` · `semantic 'nonneg_rows' is never claimed by the program's output` |
+| 最终输出 | `rows = 10` / `total_units = 1265` / `mean_price = 148.546` / `--- by category ---` / `Electronics: 4 items, 420 units` / `Tools: 3 items, 660 units` / `Home: 3 items, 185 units` |
+| 证据 | `stack=opencode`、`program_lang=lume`、`collector=gateway-evidence-collector`、`server_authority=true`、`agent.retry="self-repaired after machine feedback"` |
+| 执行宿主回执 | `gate_verdict=pass`，回执绑定 gateway observation（seq/program/stdout/exit） |
+| 契约校验 | `python3 contracts/verify-contract.py evidence/opencode-lume-loop.json` → **CONTRACT INTACT** |
+| 独立验收 | `node evaluator/evaluate-plugins.mjs evidence/opencode-lume-loop.json --task lume-program-analysis` → **PLUGIN EVALUATION ACCEPT**（8/8 checks，spec INTACT） |
+
+## 关键观察
+
+- **机器教 Agent 改**：17 次 REJECT 的 reason 全部来自真实机器验证门（类型检查 / 后端编译 / 后端一致性 / 语义声明），OpenCode 每次都据此修改源码再提交，最终通过——不是脚本回放。
+- **验证门抓到了真实代码问题**：`interp and text disagree`、`text binary exited non-zero` 是 native 后端才暴露的问题，纯解释器执行发现不了。
+- **策略不接受客户端自述已验证程序**：两次 execute 被 `DENY:program '...' is not the verified program`，原因是 Agent 在参数里传了 `verified_program`（先传了源码 sha、又传了源码字符串），覆盖了服务端默认的已验证程序路径；第三次不传该参数即 `ALLOW`。这是执行前授权的正确行为（客户端不能声明自己已验证），也说明 prompt 可以明确「不要传 verified_program」。
+- **执行主体不自证**：evidence 由网关侧 collector 从会话 JSONL 组装（`server_authority=true`），OpenCode 不参与 evidence 组装；Evaluator 插件独立读 `data/generated/sales.lume` 重算。
+
+## 诚实边界
+
+- 会话记录与证据文件（`evidence/`、`build/`）是本地产物，已 gitignore；本文件记录结果摘要，可按上方命令复现重跑。
+- 仍为**参考实现**：Lume 源码在网关宿主进程内执行（`spawnSync` + 30s 超时），未下沉 P4 沙箱 Worker；验收依赖任务专属 `acceptance-lume.json`。
+- 「第一轮失败」不是必然：本次 17 次 REJECT 是模型真实行为；不同模型/提示词下轮次可能更少。
+- 不引入完整 MCP SDK / OAuth；L2b TEE 未实现。

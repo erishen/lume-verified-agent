@@ -60,7 +60,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
+.PHONY: lume-session-check demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -604,6 +604,12 @@ demo-lume-program:
 	@node scripts/test-lume-program-gateway.mjs
 	@EV=evidence/lume-gateway.json; python3 contracts/verify-contract.py "$$EV" | tail -1
 	@EV=evidence/lume-gateway.json; node evaluator/evaluate-plugins.mjs "$$EV" --task lume-program-analysis -o "$$EV" >/dev/null 2>&1 && echo "LUME PROGRAM ACCEPT — gate-passed Lume source + independently verified" || echo "UNEXPECTED REJECT"
+
+# 真实 OpenCode 会话的 lang=lume 证据复核（需先跑一次真实会话，见 docs/experiment-lume-source-loop.md）
+lume-session-check:
+	@EV=evidence/opencode-lume-loop.json; [ -f "$$EV" ] || { echo "no real OpenCode lume session evidence — run the session described in docs/experiment-lume-source-loop.md"; exit 1; }
+	@python3 contracts/verify-contract.py evidence/opencode-lume-loop.json | tail -1
+	@node evaluator/evaluate-plugins.mjs evidence/opencode-lume-loop.json --task lume-program-analysis -o evidence/opencode-lume-loop.json | tail -1
 
 # 跨管理域 / 跨信任根分离（容器化）：签名预言机容器（私钥只在此容器挂载）
 # → 执行侧经 HTTP 签名 → 验证侧独立容器（--network none --read-only，无执行代码、无私钥）
