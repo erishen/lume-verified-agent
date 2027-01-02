@@ -43,6 +43,7 @@ export function evaluate(ctx) -> { plugin, checks }
 ```
 
 运行器 `--task <type>` 解析注册表取规格（`--criteria <file>` 仍可用，向后兼容）。
+**快速新增任务**：`node scripts/new-acceptance.mjs --task <name> --data <module> --metric ... --recompute ... --group ...` 生成规格 + 注册（带 `spec_sha256`）；`node scripts/check-acceptance.mjs` 体检；见 `docs/acceptance-template.md`。
 **业务任务**（如新能源预测/量化回测）注册自己的规格与插件；Evaluator 框架不感知业务语义。
 
 ## 3. 验收规格工件（可签名、可版本化）
@@ -72,6 +73,8 @@ export function evaluate(ctx) -> { plugin, checks }
 | `energy-trading` | **真实领域闭环**：新能源预测 MAE/RMSE + 交易 return/drawdown + 数据版本绑定 | **业务具体**（独立于框架） |
 | `autonomous-loop` | 自主闭环验收：独立读 CSV 过滤负值重算 mean | 通用（任务夹具） |
 | `python-oracle` | **跨语言独立 Oracle**：python3 独立实现读原始数据源重算指标（`evaluator/oracles/sales_oracle.py`），与证据输出比对 | 通用（第二任务夹具 `sales-analysis`） |
+| `independent-recompute` | **声明式独立重算**：配置 `metrics`（count/sum/mean/min/max + 列名 + round）与 `group`（分组聚合逐行比对），无需写插件代码 | 通用（模板插件，`scripts/new-acceptance.mjs` 生成） |
+| `lume-sales` | Lume 源码任务验收：独立重算 sales 指标 + 类别聚合 | 任务夹具（`lume-program-analysis`） |
 
 ## 4.1 真实领域闭环（P2 动作 1-3，2026-12-31）
 

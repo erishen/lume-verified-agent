@@ -38,6 +38,7 @@
 #   make demo-col-crypto-deny   # Authorization deep-dive 8 counter-example: unauthorized column stays sealed
 #   make demo-mcp          # P3: external (non-Lume) Agent via MCP-like Tool Gateway -> contract-consistent evidence
 #   make demo-lume-program # P3: real Lume source via MCP gateway -> lume-core machine gate -> execute -> independent acceptance
+#   make demo-acceptance-template # Reusable task acceptance template: scaffold declarative spec + registry check
 #   make demo-mcp-deny     # P3 counter-example: external Agent requests unverified program -> gateway DENY
 #   make demo-mcp-spoof    # P3 Stage 1 counter-example: forged scope/permission -> server-registry DENY
 #   make demo-replay       # P5: environment snapshot + independent Execution Replay CLI
@@ -60,7 +61,7 @@ HERE  := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 PROG  := $(HERE)programs/analyze.lume
 S     := $(HERE)scripts
 
-.PHONY: lume-session-check demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
+.PHONY: lume-session-check check-acceptance demo-acceptance-template demo demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain demo-llm demo-dag demo-unauthorized demo-approval demo-approval-tamper demo-retry demo-multi contract fuzz-contract golden contract-freeze host-demo demo-eval demo-eval-wrong-source ingest-data demo-external demo-external-wrong-source demo-external-version demo-auth demo-auth-expired demo-ca demo-ca-tamper demo-ca-chain demo-ca-revoke demo-capability demo-capability-overscope demo-column demo-column-sensitive demo-data-version demo-data-version-drift demo-ocsp demo-ocsp-revoke demo-short-cert demo-abac demo-abac-deny demo-col-crypto demo-col-crypto-deny demo-mcp demo-mcp-deny demo-mcp-spoof demo-replay demo-replay-mismatch demo-replay-env-drift demo-replay-third-party demo-replay-third-party-reject demo-sandbox demo-sandbox-deny demo-redteam demo-eval-plugins demo-eval-plugins-reject demo-eval-task demo-eval-task-tamper demo-eval-energy demo-eval-energy-reject demo-trustroot demo-trustroot-tamper demo-key-rotate demo-attest demo-attest-remote demo-trust-domain demo-autonomous-loop demo-lume-program demo-cross-domain demo-exec-host-domain demo-oracle-broadening demo-exec-key-rotation demo-gateway-trustroot demo-client-log-crosscheck demo-mcp-sdk demo-cross-machine l5-report demo-reject demo-tamper clean
 
 demo: demo-plan demo-gate demo-build demo-run demo-evidence demo-verify-chain
 	@echo "== Agent demo complete: planning -> codegen -> verify -> build -> run -> evidence -> chain intact =="
@@ -604,6 +605,15 @@ demo-lume-program:
 	@node scripts/test-lume-program-gateway.mjs
 	@EV=evidence/lume-gateway.json; python3 contracts/verify-contract.py "$$EV" | tail -1
 	@EV=evidence/lume-gateway.json; node evaluator/evaluate-plugins.mjs "$$EV" --task lume-program-analysis -o "$$EV" >/dev/null 2>&1 && echo "LUME PROGRAM ACCEPT — gate-passed Lume source + independently verified" || echo "UNEXPECTED REJECT"
+
+# 验收标准模板：一条命令生成声明式验收规格（numeric-metrics + independent-recompute + group）
+# + 注册表体检（spec_sha256 / 插件可解析 / 数据文件存在）。见 docs/acceptance-template.md。
+check-acceptance:
+	@node scripts/check-acceptance.mjs
+
+demo-acceptance-template:
+	@echo "Acceptance template: scaffold declarative spec -> check registry -> ACCEPT / REJECT / tamper"
+	@node scripts/test-acceptance-template.mjs
 
 # 真实 OpenCode 会话的 lang=lume 证据复核（需先跑一次真实会话，见 docs/experiment-lume-source-loop.md）
 lume-session-check:
