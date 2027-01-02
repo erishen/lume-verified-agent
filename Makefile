@@ -441,6 +441,12 @@ demo-attest-remote:
 	@kill $$(cat /tmp/lume-oracle.pid) 2>/dev/null || true
 	@EV=$$(ls -t evidence/*.json | head -1); node attestation/verify-attestation.mjs verify "$$EV" --pub build/attest.pub
 
+# L2a 加固：云 KMS 托管签名私钥（私钥不落在任何主机文件；预言机只转发摘要，不持私钥）。
+# K3/K4 用本地 mock 端点按 TC3/ACS3 公开协议独立校验请求签名（未用真实云凭据）。
+demo-kms-signing:
+	@echo "L2a hardening: signing key held by cloud KMS (Tencent/Aliyun adapters; mock endpoints verify TC3/ACS3 request signing)"
+	@node scripts/test-kms-signing.mjs
+
 # ── P1 动作 5：信任域独立边界 ──
 # 验证侧（verify/attest/evaluate/replay）与执行侧（agent/gateway/sandbox/adapters）
 # 的信任域边界：验证侧不依赖执行侧代码、不引用私钥、验证用外部公钥、私钥只在预言机服务端。

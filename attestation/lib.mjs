@@ -34,3 +34,31 @@ export function ed25519Verify(payload, sigHex, pubPem) {
   const key = createPublicKey(pubPem);
   return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(sigHex, "hex"));
 }
+
+// 通用签名/验签：按密钥类型分派（ed25519 → EdDSA；ec prime256v1 → ECDSA-SHA256）。
+// 云 KMS（阿里云/腾讯云）普遍支持 EC_P256 + ECDSA_SHA_256（对 32 字节摘要签名），
+// 因此 attestation 支持 ECDSA P-256 签名路径；Ed25519 本地/腾讯 KMS 路径保持兼容。
+export function keyAlgo(pubPem) {
+  const key = createPublicKey(pubPem);
+  const t = key.asymmetricKeyType;
+  if (t === "ed25519") return "ed25519";
+  if (t === "ec") {
+    const crv = key.asymmetricKeyDetails && key.asymmetricKeyDetails.namedCurve;
+    if (crv === "prime256v1") return "ecdsa-p256";
+  }
+  return `unsupported:${t}`;
+}
+export function signWithKey(payload, privPem) {
+  const key = createPrivateKey(privPem);
+  const t = key.asymmetricKeyType;
+  if (t === "ed25519") return sign(null, Buffer.from(payload, "utf8"), key).toString("hex");
+  if (t === "ec") return sign("sha256", Buffer.from(payload, "utf8"), key).toString("hex");
+  throw new Error(`unsupported signing key type: ${t}`);
+}
+export function verifyWithKey(payload, sigHex, pubPem) {
+  const key = createPublicKey(pubPem);
+  const t = key.asymmetricKeyType;
+  if (t === "ed25519") return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(sigHex, "hex"));
+  if (t === "ec") return verify("sha256", Buffer.from(payload, "utf8"), key, Buffer.from(sigHex, "hex"));
+  return false;
+}

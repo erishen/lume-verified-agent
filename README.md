@@ -326,6 +326,13 @@ Ed25519-signs the evidence. Two isolation tiers:
   party can verify independently; the private key never appears.
 - **Tamper-evident**: changing any evidence field → `signed_payload_sha` MISMATCH + signature
   INVALID → breaks.
+- **L2a hardening — cloud KMS-held signing key**: `attestation/kms-proxy.mjs` lets the signing
+  oracle run with `--kms-url` and **no key file**: the private key never leaves the cloud KMS
+  (Tencent `SignByAsymmetricKey` / Aliyun `AsymmetricSign`, EC P-256 + SHA-256 digest), the host
+  holds only API credentials. `verify-attestation --pub` accepts Ed25519 or ECDSA P-256 keys.
+  `make demo-kms-signing` (29 assertions; TC3/ACS3 request signing verified against local mock
+  endpoints — **not called against a real cloud account**); see `docs/kms-signing.md`. This is a
+  hardening of L2a (who signed), not L2b (what code ran).
 - Strength ladder: L0 tamper-evident (default) → L1 HMAC (`LUME_EVIDENCE_KEY`) → L2 attested
   (this implementation); `make demo-attest` (local process) / `make demo-attest-remote` (HTTP).
   Honest scope: local process/file isolation = a **reference implementation**; true cross-machine /
@@ -993,6 +1000,9 @@ make demo-attest-remote
 
 # P1 trust-domain boundary: verify side independent of execution side + private key server-side
 make demo-trust-domain
+
+# L2a hardening: signing key held by cloud KMS (Tencent/Aliyun adapters, mock endpoints verify TC3/ACS3)
+make demo-kms-signing
 
 # P2 generic Evaluator: task registry -> criteria artifact -> plugin pipeline ACCEPT
 make demo-eval-task

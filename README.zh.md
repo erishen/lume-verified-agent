@@ -269,6 +269,12 @@ planning (agent-001 根)
 - **独立验证**：`attestation/verify-attestation.mjs` 用**外部可信公钥**（`--pub`）验签 +
   重算 `signed_payload_sha`——第三方可独立验证，私钥从不出现。
 - **防篡改**：改 evidence 任一字段 → `signed_payload_sha` MISMATCH + 签名 INVALID → 断。
+- **L2a 加固：云 KMS 托管签名私钥**：`attestation/kms-proxy.mjs` 让签名预言机以 `--kms-url`
+  运行且**不持有任何密钥文件**——私钥不出云 KMS（腾讯云 `SignByAsymmetricKey` / 阿里云
+  `AsymmetricSign`，EC P-256 + SHA-256 摘要），主机只持 API 凭据。`verify-attestation --pub`
+  同时接受 Ed25519 与 ECDSA P-256 公钥。`make demo-kms-signing`（29 断言；TC3/ACS3 请求签名
+  用本地 mock 端点独立校验，**未用真实云账号调用过**）；见 `docs/kms-signing.md`。这是 L2a
+  的加固（谁签的），不是 L2b（签名时跑的是哪段代码）。
 - 强度分层：L0 tamper-evident（默认）→ L1 HMAC（`LUME_EVIDENCE_KEY`）→ L2 attested（本实现）；
   `make demo-attest`（本地进程）/ `make demo-attest-remote`（远端 HTTP）。诚实口径：本机进程/
   文件隔离 = **参考实现**；真正跨机器 / 硬件级隔离需 TEE（`docs/design-p2.md` §3 方案 B 仍为设计）。
