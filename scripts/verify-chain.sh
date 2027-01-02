@@ -21,6 +21,11 @@ EVREL="${EV#"$HERE"/}"
 python3 - "$REL" "$EVREL" "$MANIFEST" "$EV" "$(sha < "$PROG")" "$(sha < "$MANIFEST")" "$HERE" <<'PY'
 import json, sys, os, hashlib, hmac
 prog, ev_rel, manifest_f, ev_f, prog_sha, manifest_sha, HERE = sys.argv[1:8]
+# 契约 canonical 共享模块（P0-1）——必须与 run-verified.sh / verify-contract.py / JS 适配器一致：
+# 对象走 canonical JSON；字符串按字面 UTF-8 直接 sha256（不加 JSON 引号），
+# 否则 approval 的 task_hash（对 task 字符串取 sha）会与重算值对不上。
+sys.path.insert(0, os.path.join(HERE, "contracts"))
+from canonical import sha as _canon_sha
 m = json.load(open(manifest_f)); e = json.load(open(ev_f))
 broken = []
 def chk(ok, link, detail):
@@ -84,8 +89,9 @@ ds_ok = ds.get("sha256") == sha_file(data_f)
 chk(ds_ok, "data_source", "sha256 %s (%s %s)" % ("ok" if ds_ok else "MISMATCH", ds.get("path"), ds.get("version", "")))
 # 演进点②：事件级 Evidence —— event_id 唯一、sequence 递增、parent 链接、前后摘要、事件签名
 def ev_hash(o):
-    # 契约 canonical：sort_keys + 紧凑分隔符（",",":"）——与 run-verified.sh / verify-contract.py 对齐。
-    return hashlib.sha256(json.dumps(o, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
+    # 契约 canonical（P0-1，与 run-verified.sh / verify-contract.py 共用 canonical.py）：
+    # 对象 → sort_keys + 紧凑分隔符 + ECMAScript 数字；字符串 → 字面 UTF-8 直接取 sha256。
+    return _canon_sha(o)
 evs = e.get("events", [])
 chk(len(evs) >= 7, "events", "%d events (planning/tool_call/codegen/verify/build/execute/result)" % len(evs))
 seen = set(); prev = None; seq_ok = True; parent_ok = True
