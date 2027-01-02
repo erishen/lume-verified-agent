@@ -55,7 +55,7 @@ function specHash(spec) {
   const { version, source, criteria_id, task: t, plugins } = spec;
   return sha({ version, source, criteria_id, task: t, plugins });
 }
-const stdoutLines = (evidence.output?.stdout || []).map(String);
+const stdoutLines = (evidence.output?.stdout || []).flatMap(s => String(s).split("\n"));
 
 function parseMetric(name) {
   for (const line of stdoutLines) {

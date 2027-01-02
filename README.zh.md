@@ -63,6 +63,7 @@ EVALUATION REJECT — chain intact, task does NOT meet acceptance criteria (full
 - `make demo-autonomous-loop` —— OpenCode MCP stdio 闭环的网关侧回放：规划 → `machine_verify` REJECT → 自行修复 → PASS → 网关侧 evidence → Independent Evaluator **ACCEPT**（真实 OpenCode 会话记录见文章）。
 - `make demo-eval-wrong-source` —— 链条完整 ≠ 任务正确（full evidence != correct agent）。
 - `make demo-cross-machine` —— 三台物理机 A/B/C、私钥物理分离、带外 pin、X.509 根 CA 链 + CRL + OCSP，**83/83** 断言。
+- `make demo-lume-program` —— 外部 Agent 经 MCP 网关提交**真实 Lume 源码**（不只是 `{op:"describe"}` 契约）：lume-core 机器验证门（类型检查 + 三后端差分 + 语义核对 + fuzz）对语义悬空、类型错误的程序给出可修复 reason 并 REJECT，真实分析程序 PASS → 执行 → 网关侧 evidence → 独立 Evaluator **ACCEPT**。
 
 **测试覆盖与已知限制**：实现状态总表与诚实边界见文章（[AI Agent 治理与可审计性](https://erishen.cn/lume-verified-agent/)）；本文是参考实现，不是生产级安全认证，L2b TEE 未实现，sha256 链是 tamper-evident 不是签名。按能力划分的状态以文章「实现状态总表」为唯一事实来源；L5 自评（`make l5-report`）**保持 Partial**。
 

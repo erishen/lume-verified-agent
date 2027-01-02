@@ -105,8 +105,10 @@ export function collectEvidence(opts) {
         ...(t.output.intercepted ? { intercepted: true, decision: t.decision } : {}),
         ...(t.output.reason ? { verdict: t.output.verdict, reason: t.output.reason } : {}) });
   }
-  add("codegen", { program: "external-program.json", stack }, { program_sha256: progSha });
-  add("verify", { program: "external-program.json", gate: "gateway-struct" }, { verdict, gate_version: "1.0" });
+  const programLang = program.lang || "describe";
+  const gateKind = programLang === "lume" ? "lume-core/verify-ai-lume.sh" : "gateway-struct";
+  add("codegen", { program: "external-program.json", stack, program_lang: programLang }, { program_sha256: progSha });
+  add("verify", { program: "external-program.json", gate: gateKind, program_lang: programLang }, { verdict, gate_version: programLang === "lume" ? "lume-core" : "1.0" });
   add("build", { program: "external-program.json" }, { manifest_sha256: sha({ program_sha256: progSha, gate: verdict }) });
   add("execute", { program: "external-program.json", args: [] },
     denied ? { intercepted: true, decision: execOut.decision, stdout_sha256: sha("intercepted"), exit: 1 }
@@ -122,6 +124,7 @@ export function collectEvidence(opts) {
     agent: {
       agent_id: agentId, agent_version: "1.0", stack,
       task: "external agent autonomous task via MCP-compatible gateway",
+      program_lang: programLang,
       model: `${stack}/mcp-client`,
       planning: callSeq,
       retry: hasRetry ? "self-repaired after machine feedback" : "single-pass",

@@ -13,6 +13,10 @@
     "sales-analysis": {
       "criteria": "evaluator/acceptance-sales.json",
       "description": "Second task fixture (sales with returns): multi-constraint acceptance + cross-language (python3) independent oracle"
+    },
+    "lume-program-analysis": {
+      "criteria": "evaluator/acceptance-lume.json",
+      "description": "Real Lume source program task: external Agent submits Lume source, gateway verifies it with the lume-core machine gate (three backends + semantics + fuzz), executes it, independent acceptance recomputes metrics + category aggregation"
     }
   }
 }
