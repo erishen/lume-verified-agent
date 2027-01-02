@@ -202,16 +202,21 @@ try {
 
 // ── K4：阿里云 KMS 适配器（ACS3-HMAC-SHA256），本地 mock 端点独立校验请求签名 ──
 const AL_ID = "LTAItestkms0001", AL_KEY = "testSecretForAcs3", AL_REGION = "cn-hangzhou", AL_KMS_KEY = "kms-key-aliyun-test", AL_VER = "v1";
+// 阿里云 KMS 是 RPC 风格：参数在 query（RFC3986 编码、按参数名升序），body 为空字符串
+const rfc3986 = (s) => encodeURIComponent(String(s)).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 function verifyAcs3(req, body) {
   const auth = req.headers["authorization"] || "";
   const m = auth.match(/^ACS3-HMAC-SHA256 Credential=([^,]+),SignedHeaders=([^,]+),Signature=([0-9a-f]{64})$/);
   if (!m || m[1] !== AL_ID) return false;
   const [, , signedHeaders, sig] = m;
-  const names = ["content-type", "host", "x-acs-action", "x-acs-content-sha256", "x-acs-date", "x-acs-signature-nonce", "x-acs-version"];
+  const names = ["host", "x-acs-action", "x-acs-content-sha256", "x-acs-date", "x-acs-signature-nonce", "x-acs-version"];
   if (signedHeaders !== names.join(";")) return false;
   const canonicalHeaders = names.map(k => `${k}:${String(req.headers[k]).trim()}\n`).join("");
-  if (req.headers["x-acs-content-sha256"] !== sha256hex(body)) return false;
-  const canonicalRequest = ["POST", "/", "", canonicalHeaders, signedHeaders, sha256hex(body)].join("\n");
+  const u = new URL(req.url, "http://127.0.0.1");
+  const qs = [...u.searchParams.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${rfc3986(k)}=${rfc3986(v)}`).join("&");
+  if (body !== "" || req.headers["x-acs-content-sha256"] !== sha256hex("")) return false;
+  const canonicalRequest = ["POST", "/", qs, canonicalHeaders, signedHeaders, sha256hex("")].join("\n");
   const stringToSign = "ACS3-HMAC-SHA256\n" + sha256hex(canonicalRequest);
   return createHmac("sha256", AL_KEY).update(stringToSign).digest("hex") === sig;
 }
@@ -222,7 +227,7 @@ const alMock = createServer((req, res) => {
   req.on("end", () => {
     const okSig = verifyAcs3(req, body);
     const action = req.headers["x-acs-action"];
-    const parsed = JSON.parse(body || "{}");
+    const parsed = Object.fromEntries(new URL(req.url, "http://127.0.0.1").searchParams.entries());
     alLog.push({ action, okSig, body: parsed });
     const reply = (obj) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ RequestId: "req-1", ...obj })); };
     if (!okSig) { reply({ Code: "SignatureDoesNotMatch", Message: "ACS3 signature invalid" }); return; }
@@ -231,7 +236,7 @@ const alMock = createServer((req, res) => {
     if (action === "AsymmetricSign") {
       if (parsed.Algorithm !== "ECDSA_SHA_256" || parsed.KeyVersionId !== AL_VER || parsed.Digest !== digestB64)
         { reply({ Code: "InvalidParameter", Message: "unexpected sign request" }); return; }
-      reply({ Signature: Buffer.from(precomputedSig, "hex").toString("base64") });
+      reply({ KeyId: AL_KMS_KEY, KeyVersionId: AL_VER, Value: Buffer.from(precomputedSig, "hex").toString("base64") });
       return;
     }
     reply({ Code: "UnsupportedAction", Message: String(action) });
@@ -249,9 +254,11 @@ try {
   const r4 = await runAsync("node", ["attestation/oracle-client.mjs", "sign", evidenceFile, "--url", "http://127.0.0.1:18749", "-o", out4]);
   assert("K4 sign via oracle → aliyun adapter → mock KMS", r4.status === 0, r4.stderr || r4.stdout);
   const s4 = JSON.parse(readFileSync(out4, "utf8"));
-  assert("K4 mock KMS verified ACS3 request signature on every call",
+  assert("K4 mock KMS verified ACS3 request signature (RPC query style) on every call",
     alLog.length === 3 && alLog.every(x => x.okSig) && alLog.map(x => x.action).join(",") === "DescribeKey,GetPublicKey,AsymmetricSign",
     JSON.stringify(alLog.map(x => ({ action: x.action, okSig: x.okSig }))));
+  assert("K4 aliyun adapter sends RPC params in query with empty body (matches aliyun CLI style)",
+    alLog[0].body.KeyId === AL_KMS_KEY && alLog[2].body.Algorithm === "ECDSA_SHA_256" && alLog[2].body.KeyVersionId === AL_VER);
   assert("K4 KMS received SHA-256 digest + KeyVersionId", alLog[2].body.Digest === digestB64 && alLog[2].body.KeyVersionId === AL_VER);
   assert("K4 attestation records aliyun key source", /aliyun-kms:/.test(s4.attestation?.key_source || ""), JSON.stringify(s4.attestation || {}).slice(0, 200));
   let v = run("node", ["attestation/verify-attestation.mjs", "verify", out4, "--pub", "build/kms-mock.pub"]);

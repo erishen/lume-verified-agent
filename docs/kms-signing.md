@@ -1,6 +1,6 @@
 # 云 KMS 托管签名私钥（L2a 加固）
 
-> 校验：`make demo-kms-signing`（`scripts/test-kms-signing.mjs`，29 断言）。
+> 校验：`make demo-kms-signing`（`scripts/test-kms-signing.mjs`，30 断言）。真实云端：`bash scripts/kms-live-check.sh aliyun|tencent`。
 > 位置：`attestation/kms-proxy.mjs`（云 KMS 适配器）+ `attestation/signing-oracle-server.mjs --kms-url`。
 
 ## 1. 为什么
@@ -33,7 +33,7 @@ evidence ──▶ signing-oracle-server.mjs --kms-url  （不持私钥，只转
 |---|---|---|---|
 | `mock` | 本地密钥（仅 CI/演示） | Ed25519 或 ECDSA P-256 | 私钥只在 kms-proxy 进程内，预言机进程不接触 |
 | `tencent` | `SignByAsymmetricKey`（TC3-HMAC-SHA256） | `ECC_P256_R1` + `MessageType=DIGEST` | 腾讯 KMS 的 `ED25519` 要求原文 ≤4096 字节，evidence 会超，故用 ECC |
-| `aliyun` | `DescribeKey` → `GetPublicKey` → `AsymmetricSign`（ACS3-HMAC-SHA256） | `EC_P256` + `ECDSA_SHA_256` + `Digest` | 阿里 KMS 的 Ed25519 是 Ed25519ph，不能当纯 Ed25519 验签，故用 ECDSA |
+| `aliyun` | `DescribeKey` → `GetPublicKey` → `AsymmetricSign`（ACS3-HMAC-SHA256，**RPC 风格：参数走 query、body 为空**） | `EC_P256` + `ECDSA_SHA_256` + `Digest`（响应字段 `Value`） | 阿里 KMS 的 Ed25519 是 Ed25519ph，不能当纯 Ed25519 验签，故用 ECDSA |
 
 因此 `attestation/lib.mjs` 增加按公钥类型分派的 `signWithKey` / `verifyWithKey` / `keyAlgo`
 （Ed25519 → EdDSA；EC prime256v1 → ECDSA-SHA256）。`verify-attestation.mjs` 的 `--pub`
@@ -62,7 +62,16 @@ node attestation/verify-attestation.mjs verify evidence/x.signed.json --pub buil
 
 ## 4. 已验证 / 未验证（诚实口径）
 
-- **已验证**（`make demo-kms-signing`，29/29）：
+- **真实云端探测结果（2026-01，用本机已配置的 CLI 凭据）**：
+  - 阿里云（`aliyun` profile，cn-shanghai，root AK）：KMS 已开通，`ListKeys` 返回 0 条；`CreateKey --KeySpec EC_P256` 返回
+    `InvalidParameter: KeySpec is not valid`——**阿里云 KMS 2.0 需先购买并启用 KMS 实例**（软件密钥管理实例 2,499 元/月，
+    按量 30 元/天；企业实名新用户可试用 1 个月），默认密钥只支持云产品服务端加密，不能签名；
+  - 腾讯云（`tccli`，ap-shanghai）：`KMS is not activated for the accessed account`——当前 KMS 仅售专业版 7,699 元/月；
+  - 结论：**真实云端调用因账号未购买 KMS 实例而未完成**（成本原因，不是代码原因）。`scripts/kms-live-check.sh` 已就绪：
+    开通/试用实例后执行 `bash scripts/kms-live-check.sh aliyun [--key-id <KeyId>]` 即可跑通并产出 `ATTESTATION OK`。
+  - 探测过程中用真实 API 发现并修正了两处协议错误：阿里云 KMS 是 RPC 风格（参数走 query、body 空字符串），
+    且 `AsymmetricSign` 的响应字段是 `Value` 而非 `Signature`。
+- **已验证**（`make demo-kms-signing`，30/30）：
   - K1 mock KMS（EC P-256）：预言机不持私钥 → 签名 → `verify-attestation` ACCEPT；篡改 evidence / 换公钥 → BROKEN；
   - K2 mock KMS（Ed25519）：向后兼容；
   - K3 腾讯云适配器：本地 mock 端点**独立重算 TC3-HMAC-SHA256** 校验每个请求的 `Authorization`，并核对 KMS 只收到 32 字节摘要（`MessageType=DIGEST`）、`Algorithm=ECC_P256_R1` → 验签 ACCEPT / 篡改 BROKEN；

@@ -68,14 +68,19 @@ export function tc3Headers({ secretId, secretKey, token, host, action, version, 
 }
 
 // ── 阿里云 ACS3-HMAC-SHA256 请求头 ──
-export function acs3Headers({ accessKeyId, accessKeySecret, token, host, action, version, payload, date }) {
+// 阿里云 KMS 是 RPC 风格（apiStyle=RPC）：参数走 query（URL 编码、按参数名升序），
+// RequestBody 为空字符串（其 SHA-256 即 e3b0c442...）；CanonicalQueryString 参与签名。
+const rfc3986 = (s) => encodeURIComponent(String(s)).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+export function acs3Query(query) {
+  return Object.keys(query || {}).sort().map((k) => `${rfc3986(k)}=${rfc3986(query[k])}`).join("&");
+}
+export function acs3Headers({ accessKeyId, accessKeySecret, token, host, action, version, query, date }) {
   const iso = date || new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const nonce = randomUUID();
-  const contentType = "application/json";
-  const hashedPayload = sha256hex(payload);
+  const qs = acs3Query(query);
+  const hashedPayload = sha256hex("");
   const h = {
     host,
-    "content-type": contentType,
     "x-acs-action": action,
     "x-acs-version": version,
     "x-acs-date": iso,
@@ -86,12 +91,15 @@ export function acs3Headers({ accessKeyId, accessKeySecret, token, host, action,
   const names = Object.keys(h).sort();
   const signedHeaders = names.join(";");
   const canonicalHeaders = names.map((k) => `${k}:${String(h[k]).trim()}\n`).join("");
-  const canonicalRequest = ["POST", "/", "", canonicalHeaders, signedHeaders, hashedPayload].join("\n");
+  const canonicalRequest = ["POST", "/", qs, canonicalHeaders, signedHeaders, hashedPayload].join("\n");
   const stringToSign = "ACS3-HMAC-SHA256\n" + sha256hex(canonicalRequest);
   const signature = hmacHex(accessKeySecret, stringToSign);
   return {
-    ...h,
-    authorization: `ACS3-HMAC-SHA256 Credential=${accessKeyId},SignedHeaders=${signedHeaders},Signature=${signature}`,
+    headers: {
+      ...h,
+      authorization: `ACS3-HMAC-SHA256 Credential=${accessKeyId},SignedHeaders=${signedHeaders},Signature=${signature}`,
+    },
+    qs,
   };
 }
 
@@ -152,12 +160,11 @@ function aliyunProvider({ keyId, region, algo, endpoint }) {
   if (!keyId || !region) throw new Error("kms-proxy: aliyun provider needs --key-id and --region");
   const alg = algo || "EC_P256";
   if (alg !== "EC_P256") throw new Error("kms-proxy: aliyun provider supports EC_P256 (ECDSA_SHA_256); Ed25519 on Alibaba KMS is Ed25519ph and not verifiable as pure Ed25519");
-  const url = endpoint || `https://kms.${region}.aliyuncs.com`;
-  const host = new URL(url).host;
-  async function call(action, body) {
-    const payload = JSON.stringify(body);
-    const headers = acs3Headers({ accessKeyId: akId, accessKeySecret: akSecret, token, host, action, version: "2016-01-20", payload });
-    const res = await fetch(url, { method: "POST", headers, body: payload });
+  const base = endpoint || `https://kms.${region}.aliyuncs.com`;
+  const host = new URL(base).host;
+  async function call(action, params) {
+    const { headers, qs } = acs3Headers({ accessKeyId: akId, accessKeySecret: akSecret, token, host, action, version: "2016-01-20", query: params });
+    const res = await fetch(`${base}/?${qs}`, { method: "POST", headers, body: "" });
     const j = await res.json();
     if (j.Code && j.Message) throw new Error(`aliyun kms ${action}: ${j.Code} ${j.Message}`);
     if (!res.ok) throw new Error(`aliyun kms ${action}: HTTP ${res.status}`);
@@ -179,7 +186,9 @@ function aliyunProvider({ keyId, region, algo, endpoint }) {
       const r = await call("AsymmetricSign", {
         KeyId: keyId, KeyVersionId: keyVersionId, Algorithm: "ECDSA_SHA_256", Digest: b64(sha256buf(payload)),
       });
-      return { signature_hex: hexOfB64(r.Signature), algo: "ecdsa-p256" };
+      // 阿里云 AsymmetricSign 返回字段为 Value（Base64 的 DER 签名），不是 Signature
+      if (!r.Value) throw new Error(`aliyun kms AsymmetricSign: response has no Value (${Object.keys(r).join(",")})`);
+      return { signature_hex: hexOfB64(r.Value), algo: "ecdsa-p256" };
     },
   };
 }
