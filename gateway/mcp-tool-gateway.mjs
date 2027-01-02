@@ -197,9 +197,23 @@ function hostExec(p) {
       // 只执行通过机器验证门的程序：未验证/被拒 → 执行前拦截，无副作用
       if (lastGateVerdict !== "pass")
         return { error: `execute aborted: lume program has not passed the machine gate (gate_verdict=${lastGateVerdict || "none"})`, exit: 1, stdout: "" };
-      const r = spawnSync(LUME_BIN, [lumeSourceFile], { cwd: HERE, encoding: "utf8", timeout: 30000 });
-      return { stdout: String(r.stdout || ""), exit: r.status ?? 1,
-        ...(r.status !== 0 ? { error: tail(r.stderr || "lume execution failed", 500) } : {}) };
+      // 下沉 P4 受限 Worker：环境白名单 + 路径白名单 + RLIMIT_CPU/FSIZE + 墙钟超时 + stdout 上限
+      const sbReq = join(HERE, "build", "sandbox-request-lume.json");
+      const sbOut = join(HERE, "build", "sandbox-lume-result.json");
+      writeFileSync(sbReq, JSON.stringify({ action: "run_lume", tool: "execute", path: lumeSourceFile }));
+      const sr = spawnSync("node", [join(HERE, "sandbox", "sandbox-worker.mjs"),
+        "--request", sbReq, "--lume-bin", LUME_BIN, "-o", sbOut], { encoding: "utf8", cwd: HERE });
+      let audit = null;
+      try { audit = JSON.parse(readFileSync(sbOut, "utf8")); } catch { /* worker failed */ }
+      const sandboxSummary = audit ? { action: audit.action, tool: audit.tool, allowed: audit.allowed,
+        denied_attempts: audit.denied_attempts, isolation: audit.isolation, resource_limits: audit.resource_limits } : null;
+      if (!audit || !audit.allowed) {
+        return { error: `sandbox denied: ${(audit?.denied_attempts || [tail(sr.stderr || "sandbox worker failed", 300)]).join("; ")}`,
+          exit: 1, stdout: "", sandbox: sandboxSummary };
+      }
+      const out = audit.output || {};
+      return { stdout: String(out.stdout || ""), exit: out.exit ?? 1, sandbox: sandboxSummary,
+        ...(out.exit !== 0 ? { error: tail(out.stderr || "lume execution failed", 500) } : {}) };
     }
     if (!(prog.op === "describe" && Array.isArray(prog.data)))
       return { error: "no verified program to execute", exit: 1, stdout: "" };

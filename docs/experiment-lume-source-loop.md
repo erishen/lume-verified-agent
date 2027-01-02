@@ -24,6 +24,20 @@ prompt 要求只使用 `lume-gateway-lume` 的工具：写 Lume 程序（数据�
 
 ## 真实结果（2027-01-02，非脚本）
 
+### 第二轮（执行下沉 P4 受限 Worker 之后）
+
+| 项 | 结果 |
+|---|---|
+| 工具调用总数 | **11**：4× generate_program、5× machine_verify、1× execute（ALLOW） |
+| machine_verify 轮次 | 5 轮：**3 次 REJECT → 最终 PASS** |
+| REJECT 原因 | `text refused to compile (exit 1)` · `text binary exited non-zero`（×2，native 后端段错误——纯解释器发现不了） |
+| 最终输出 | `rows = 10` / `total_units = 1265` / `mean_price = 148.546` / `count = 10` / 三类聚合 |
+| 执行 | `execute` ALLOW，**在 P4 受限 Worker 中运行**：`sandbox.allowed=true`、`isolation.level=native-restricted-worker`、`env_allowlist=[PATH,LANG]`、`path_allowlist=[./data,./programs,./build]`、`cpu_seconds=5` / `wall_ms=5000` / `stdout=65536B` |
+| 契约校验 | `verify-contract.py` → **CONTRACT INTACT**（含 `sandbox.*` 检查：level / boundaries / limits / consistency） |
+| 独立验收 | `--task lume-program-analysis` → **PLUGIN EVALUATION ACCEPT**（8/8 checks） |
+
+### 第一轮（下沉沙箱之前，历史记录）
+
 | 项 | 结果 |
 |---|---|
 | 工具调用总数 | **49**：24× generate_program、23× machine_verify、3× execute（其中 2 次 DENY、1 次 ALLOW） |
@@ -45,6 +59,6 @@ prompt 要求只使用 `lume-gateway-lume` 的工具：写 Lume 程序（数据�
 ## 诚实边界
 
 - 会话记录与证据文件（`evidence/`、`build/`）是本地产物，已 gitignore；本文件记录结果摘要，可按上方命令复现重跑。
-- 仍为**参考实现**：Lume 源码在网关宿主进程内执行（`spawnSync` + 30s 超时），未下沉 P4 沙箱 Worker；验收依赖任务专属 `acceptance-lume.json`。
+- 仍为**参考实现**：Lume 源码执行已下沉 P4 受限 Worker（`sandbox/sandbox-worker.mjs --lume-bin`：环境白名单、路径白名单、`RLIMIT_CPU/FSIZE`、墙钟超时、stdout 上限、Secret Isolation；审计写入 evidence.sandbox），但 Worker 是原生受限进程而非内核级容器隔离（Docker 配置为生产参考、未在 CI 执行）；验收依赖任务专属 `acceptance-lume.json`。
 - 「第一轮失败」不是必然：本次 17 次 REJECT 是模型真实行为；不同模型/提示词下轮次可能更少。
 - 不引入完整 MCP SDK / OAuth；L2b TEE 未实现。

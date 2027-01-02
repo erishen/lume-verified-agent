@@ -16,7 +16,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const HERE = resolve(dirname(new URL(import.meta.url).pathname), "..");
@@ -105,6 +105,27 @@ try {
   assert("stdout has total_units = 1265", /^total_units\s*=\s*1265$/m.test(String(r.stdout || "")), String(r.stdout || ""));
   assert("stdout has mean_price ≈ 148.546", /^mean_price\s*=\s*148\.546/m.test(String(r.stdout || "")), String(r.stdout || ""));
   assert("stdout has category aggregation", /^Electronics: 4 items, 420 units$/m.test(String(r.stdout || "")) && /^Home: 3 items, 185 units$/m.test(String(r.stdout || "")), String(r.stdout || ""));
+  // ── P4 受限 Worker：Lume 执行下沉沙箱 ──
+  const sb = r.sandbox || {};
+  assert("execute runs in P4 restricted worker (native-restricted-worker)",
+    sb.allowed === true && sb.isolation?.level === "native-restricted-worker" && Array.isArray(sb.denied_attempts) && sb.denied_attempts.length === 0,
+    JSON.stringify(sb).slice(0, 200));
+  assert("sandbox records env/path allowlists + secret guard",
+    Array.isArray(sb.isolation?.env_allowlist) && sb.isolation.env_allowlist.includes("PATH") && !sb.isolation.env_allowlist.some(k => /KEY|TOKEN|SECRET/.test(k)) &&
+    Array.isArray(sb.isolation?.path_allowlist) && typeof sb.isolation?.secret_guard === "string",
+    JSON.stringify(sb.isolation || {}).slice(0, 200));
+  assert("sandbox records CPU/wall limits for lume execution",
+    sb.resource_limits?.cpu_seconds === 5 && sb.resource_limits?.wall_ms === 5000,
+    JSON.stringify(sb.resource_limits || {}));
+  // 负例：路径逃逸（请求 allowlist 之外的文件）→ SANDBOX DENY
+  const escReq = join(HERE, "build", "sandbox-escape-req.json");
+  writeFileSync(escReq, JSON.stringify({ action: "run_lume", tool: "execute", path: "../lume-core/bin/lume-core" }));
+  const escOut = join(HERE, "build", "sandbox-escape-result.json");
+  const esc = spawnSync("node", ["sandbox/sandbox-worker.mjs", "--request", escReq, "-o", escOut], { encoding: "utf8", cwd: HERE });
+  const escAudit = JSON.parse(readFileSync(escOut, "utf8"));
+  assert("sandbox denies path outside allowlist (path escape)",
+    escAudit.allowed === false && escAudit.denied_attempts.some(d => /outside allowlist/.test(d)),
+    JSON.stringify(escAudit.denied_attempts || []));
 } finally {
   gw.stdin.end();
 }
@@ -119,6 +140,9 @@ if (existsSync(evFile)) {
     (ev.events || []).some(e => e.type === "verify" && e.data?.gate === "lume-core/verify-ai-lume.sh"));
   assert("collector independent (server-authority)", ev.runtime?.collector === "gateway-evidence-collector" && ev.runtime?.server_authority === true);
   assert("chain gate_verdict = pass", ev.chain?.gate_verdict === "pass", String(ev.chain?.gate_verdict));
+  assert("evidence records sandbox audit (allowed, restricted worker)",
+    ev.sandbox?.allowed === true && ev.sandbox?.isolation?.level === "native-restricted-worker" && ev.sandbox?.action === "run_lume",
+    JSON.stringify(ev.sandbox || {}).slice(0, 200));
   assert("multi-round verify recorded (reject → pass)",
     (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(",") === "reject,reject,pass",
     (ev.agent?.tool_calls || []).filter(t => t.name === "machine_verify").map(t => t.output?.verdict).join(","));

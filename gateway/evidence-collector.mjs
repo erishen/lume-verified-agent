@@ -56,6 +56,8 @@ export function collectEvidence(opts) {
   const denied = execRec && !execRec.authorized;
   const execOut = execRec ? execRec.output : { intercepted: true, decision: "DENY:no execute call" };
   const stdout = denied ? "intercepted" : String(execOut.stdout || "");
+  // P4 受限 Worker 审计（lume 源码执行下沉沙箱时由 gateway 附在 execute 输出上）
+  const sandboxAudit = execRec && execOut && execOut.sandbox ? execOut.sandbox : null;
   const execErr = execOut.error || "";
   // 执行宿主签名回执（Gateway Observation ↔ Server Execution Record 绑定）
   const execReceipt = execRec && execRec.execution_receipt ? execRec.execution_receipt : null;
@@ -158,6 +160,7 @@ export function collectEvidence(opts) {
       binding: provenanceBinding,
     },
     ...(execReceipt ? { execution: { receipt: execReceipt } } : {}),
+    ...(sandboxAudit ? { sandbox: sandboxAudit } : {}),
     ran_at: new Date().toISOString(),
   };
   mkdirSync(dirname(opts.evidenceFile), { recursive: true });

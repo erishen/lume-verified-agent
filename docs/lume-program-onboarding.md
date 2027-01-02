@@ -24,7 +24,7 @@
 - `verify-ai-lume.sh`：类型检查、解释器 + text + llvm 三后端逐字节一致、语义声明核对（`//@semantic`）、parser fuzz；
 - 通过 → `verdict: "pass"`，附 `gate_output`；失败 → `verdict: "reject"`，`reason` 取第一条 `FAIL:` 行作为可修复诊断（反例回喂）。
 
-`execute` 只执行**已通过 gate** 的 Lume 程序；未通过/被拒 → 执行前拦截，无副作用。
+`execute` 只执行**已通过 gate** 的 Lume 程序；未通过/被拒 → 执行前拦截，无副作用。执行下沉 P4 受限 Worker（`--lume-bin` 由服务端传入，客户端不可指定），审计写入 `evidence.sandbox`。
 
 ## 验收（`evaluator/acceptance-lume.json`，task `lume-program-analysis`）
 
@@ -42,7 +42,7 @@ make demo-lume-program
 
 ## 诚实边界
 
-- 仍是**参考实现**：Lume 源码在网关宿主进程内执行（`spawnSync` + 30s 超时），未下沉到 P4 沙箱 Worker；执行宿主容器化路径（`--exec-host-url`）目前只支持 describe 程序。
+- 仍是**参考实现**：Lume 源码执行经 `sandbox/sandbox-worker.mjs --lume-bin`（P4 受限 Worker：环境/路径白名单、`RLIMIT_CPU/FSIZE`、5s 墙钟超时、64KB stdout 上限、Secret Isolation），审计对象写入 `evidence.sandbox` 并由 verify-contract 校验；Worker 是原生受限进程，非内核级容器隔离（Docker 配置为生产参考、未在 CI 执行）。执行宿主容器化路径（`--exec-host-url`）目前只支持 describe 程序。
 - 验收标准仍依赖**任务专属** `acceptance-*.json` 与独立插件；`lume-program-analysis` 是第三个任务夹具，不代表任意 Lume 任务的通用验收。
 - 真实 OpenCode 会话驱动 `lang=lume` 的自主「写代码 → 被拒 → 修复」链路已完成一次实跑（2027-01-02，23 轮 machine_verify，17 次 REJECT → PASS，CONTRACT INTACT + ACCEPT），见 `docs/experiment-lume-source-loop.md`；`make demo-autonomous-loop` 的网关侧回放结论不变。
 - 不引入完整 MCP SDK / OAuth；L2b TEE 未实现。

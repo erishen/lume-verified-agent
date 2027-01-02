@@ -26,6 +26,8 @@ const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : def; };
 const reqFile = arg("--request", "");
 const outFile = resolve(HERE, arg("-o", join(HERE, "build", "sandbox-result.json")));
+// Lume 程序执行（action=run_lume）：二进制路径由网关（服务端）显式传入，客户端不可指定
+const lumeBin = resolve(HERE, arg("--lume-bin", join(HERE, "..", "lume-core", "bin", "lume-core")));
 if (!reqFile || !existsSync(reqFile)) {
   console.error("usage: node sandbox/sandbox-worker.mjs --request <request.json> [-o <out>]");
   process.exit(2);
@@ -35,6 +37,8 @@ const ALLOW_ROOTS = [join(HERE, "data"), join(HERE, "programs"), join(HERE, "bui
 const ENV_ALLOWLIST = ["PATH", "LANG"];
 const LIMITS = { cpu_seconds: 1, file_mb: 1, wall_ms: 3000, max_stdout_bytes: 65536,
                  memory_limit: "container-only (docker --memory 256m)" };
+// Lume 分析程序：三后端门已通过；执行阶段给更宽但仍受限的 CPU / 墙钟 / 输出上限
+const LUME_LIMITS = { ...LIMITS, cpu_seconds: 5, wall_ms: 5000 };
 
 const denied = [];
 function pathAllowed(p) {
@@ -75,11 +79,44 @@ else:
 
 let allowed = true, output = {}, timedOut = false;
 const target = req.path ? resolve(HERE, req.path) : "";
-if (req.action === "read" && !pathAllowed(req.path || "")) {
+if ((req.action === "read" || req.action === "run_lume") && !pathAllowed(req.path || "")) {
   allowed = false;
   denied.push(`path outside allowlist (data/ | programs/ | build/): ${req.path}`);
 }
-if (allowed) {
+const activeLimits = req.action === "run_lume" ? LUME_LIMITS : LIMITS;
+if (allowed && req.action === "run_lume") {
+  // 受限执行：白名单环境 + RLIMIT_CPU/RLIMIT_FSIZE（python launcher setrlimit 后 exec）
+  // + 墙钟超时 + stdout 上限；二进制路径来自服务端 --lume-bin，不来自请求。
+  if (!existsSync(lumeBin)) {
+    allowed = false;
+    denied.push(`lume binary missing: ${lumeBin}`);
+  } else {
+    const launcher = `
+import os, sys, resource
+resource.setrlimit(resource.RLIMIT_CPU, (${LUME_LIMITS.cpu_seconds}, ${LUME_LIMITS.cpu_seconds}))
+resource.setrlimit(resource.RLIMIT_FSIZE, (${LUME_LIMITS.file_mb * 1024 * 1024}, ${LUME_LIMITS.file_mb * 1024 * 1024}))
+os.execv(sys.argv[1], [sys.argv[1], sys.argv[2]])
+`;
+    const r = spawnSync("python3", ["-c", launcher, lumeBin, target],
+      { cwd: HERE, env: cleanEnv, encoding: "utf8", timeout: LUME_LIMITS.wall_ms, maxBuffer: LUME_LIMITS.max_stdout_bytes });
+    const bufErr = r.error && /ENOBUFS|maxBuffer/i.test(String(r.error.message || ""));
+    timedOut = Boolean(r.error && /ETIMEDOUT|timed out/i.test(String(r.error.message || "")));
+    const resourceKill = r.signal === "SIGXCPU" || r.signal === "SIGKILL" ||
+      r.status === 152 || r.status === 137 || timedOut || bufErr;
+    if (resourceKill) {
+      allowed = false;
+      denied.push(`resource limit exceeded (cpu=${LUME_LIMITS.cpu_seconds}s / wall=${LUME_LIMITS.wall_ms}ms / stdout=${LUME_LIMITS.max_stdout_bytes}B)`);
+    }
+    output = {
+      action: "run_lume",
+      exit: r.status,
+      stdout: String(r.stdout || "").slice(0, LUME_LIMITS.max_stdout_bytes),
+      stderr: String(r.stderr || "").slice(0, 2000),
+      ...(r.signal ? { signal: r.signal } : {}),
+    };
+  }
+}
+if (allowed && req.action !== "run_lume") {
   const r = spawnSync("python3", ["-c", pyCode, JSON.stringify(req), target],
     { env: cleanEnv, encoding: "utf8", timeout: LIMITS.wall_ms, maxBuffer: LIMITS.max_stdout_bytes });
   const out = (r.stdout || "").slice(0, LIMITS.max_stdout_bytes);
@@ -110,7 +147,7 @@ const result = {
     env_allowlist: ENV_ALLOWLIST,
     secret_guard: "sandbox/secret-guard.mjs (opaque capability token, no plaintext key in worker)",
   },
-  resource_limits: LIMITS,
+  resource_limits: activeLimits,
   output,
   audited_at: new Date().toISOString(),
 };
