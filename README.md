@@ -988,3 +988,10 @@ uses **parallel arrays** (`string[]`/`float[]`/`int[]`) — the most stable
 three-backend-consistent representation. Reading an external CSV/JSON
 (`read_file`+`json`) is an open decision (`PLAN.md` §8 D): it needs native data
 builtins or explicit typing to keep three-backend consistency.
+
+## Related Articles
+
+- [Verified Agent, Landed: An Agent Completes a Real Task, Every Step Auditable](https://erishen.cn/lume-verified-agent-en/)
+- [Verified Agent Architecture: Have an Agent Complete a Task, and Prove Both Process and Delivery](https://erishen.cn/verified-agent-architecture-en/)
+- [Verified AI Engineering series](https://erishen.cn/series/verified-en/)
+- Online project page: [erishen.cn/projects/verified-agent](https://erishen.cn/projects/verified-agent-en/)

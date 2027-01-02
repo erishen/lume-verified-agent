@@ -748,3 +748,10 @@ Lume 原生后端对 **struct 数组元素的字段访问**（`rows[i].field`）
 后端生成错误 LLVM），故 demo 用**平行数组**（`string[]`/`float[]`/`int[]`）——
 三后端逐字节一致的最稳表示。读外部 CSV/JSON（`read_file`+`json`）是待定决策
 （`PLAN.md` §8 D），需原生数据内建或显式类型才能保持三后端一致。
+
+## 相关文章
+
+- [Verified Agent 落地：让一个 Agent 完成真实任务，而且每一步都可审计](https://erishen.cn/lume-verified-agent/)
+- [Verified Agent 架构速览：让 Agent 完成任务，并证明过程与交付都可信](https://erishen.cn/verified-agent-architecture/)
+- [Verified 专题（建议阅读顺序）](https://erishen.cn/series/verified/)
+- 在线项目页：[erishen.cn/projects/verified-agent](https://erishen.cn/projects/verified-agent/)
